@@ -3,7 +3,11 @@ import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useDropzone } from 'react-dropzone'
 import { getErrorMessage } from '../api/client'
-import { getDealStatusClass, getDealStatusLabel } from '../api/types'
+import {
+  getDealStatusClass,
+  getDealStatusLabel,
+  type DocumentItem,
+} from '../api/types'
 import {
   deleteDocument,
   downloadChecklistCsv,
@@ -60,6 +64,14 @@ export default function DealDetail() {
     mutationFn: deleteDocument,
     onSuccess: refreshDealData,
   })
+
+  // Удаление документа только после явного подтверждения пользователем.
+  function handleDeleteDocument(document: DocumentItem): void {
+    const confirmed = window.confirm(
+      `Удалить документ «${document.filename}»? Действие необратимо.`,
+    )
+    if (confirmed) deleteDocMutation.mutate(document.id)
+  }
 
   // Выгрузка чек-листа в CSV через браузерное скачивание.
   async function exportChecklist(): Promise<void> {
@@ -239,7 +251,7 @@ export default function DealDetail() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteDocMutation.mutate(document.id)}
+                  onClick={() => handleDeleteDocument(document)}
                   className="text-sm text-red-600 hover:underline"
                 >
                   Удалить
