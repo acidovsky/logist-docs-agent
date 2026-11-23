@@ -10,6 +10,7 @@ import {
   getDealStatusClass,
   getDealStatusLabel,
   type DocumentItem,
+  type ExtractedField,
 } from '../api/types'
 import {
   deleteDocument,
@@ -23,6 +24,48 @@ import {
   uploadDocuments,
 } from '../api/deals'
 
+// Пока бэкенд не извлекает поля, вкладка работает с пустым набором.
+const EMPTY_FIELDS: ExtractedField[] = []
+
+// Заготовка вкладки с таблицей извлечённых полей.
+function FieldsTab({ fields }: { fields: ExtractedField[] }) {
+  return (
+    <div>
+      <h2 className="text-lg font-semibold">Поля сделки</h2>
+      <div className="mt-3 overflow-x-auto">
+        <table className="min-w-full border-collapse text-left text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 text-slate-600">
+              <th className="px-3 py-2 font-medium">Поле</th>
+              <th className="px-3 py-2 font-medium">Значение</th>
+              <th className="px-3 py-2 font-medium">Confidence</th>
+            </tr>
+          </thead>
+          <tbody>
+            {fields.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="px-3 py-4 text-center text-slate-600">
+                  Поля появятся после распознавания документов
+                </td>
+              </tr>
+            ) : (
+              fields.map((field) => (
+                <tr key={field.key} className="border-b border-slate-100 last:border-0">
+                  <td className="px-3 py-2 font-medium">{field.label}</td>
+                  <td className="px-3 py-2">{field.value ?? '—'}</td>
+                  <td className="px-3 py-2">
+                    {formatConfidence(field.confidence ?? null)}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 export default function DealDetail() {
   const { dealId } = useParams()
   const id = Number(dealId)
@@ -32,6 +75,8 @@ export default function DealDetail() {
   // Текст OCR, открытый в окне просмотра, и ошибка просмотра документа.
   const [ocrText, setOcrText] = useState<{ documentId: number; text: string } | null>(null)
   const [viewerError, setViewerError] = useState('')
+  // Активная вкладка на странице сделки.
+  const [activeTab, setActiveTab] = useState<'documents' | 'fields'>('documents')
 
   const dealQuery = useQuery({
     queryKey: ['deal', id],
@@ -216,8 +261,42 @@ export default function DealDetail() {
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h2 className="text-lg font-semibold">Документы</h2>
-        {documentsQuery.isLoading && (
+        <div className="flex gap-2 border-b border-slate-200" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'documents'}
+            onClick={() => setActiveTab('documents')}
+            className={`border-b-2 px-3 py-2 text-sm font-medium ${
+              activeTab === 'documents'
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Документы
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'fields'}
+            onClick={() => setActiveTab('fields')}
+            className={`border-b-2 px-3 py-2 text-sm font-medium ${
+              activeTab === 'fields'
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Поля
+          </button>
+        </div>
+        {activeTab === 'fields' ? (
+          <div className="pt-4">
+            <FieldsTab fields={EMPTY_FIELDS} />
+          </div>
+        ) : (
+          <div className="pt-4">
+            <h2 className="text-lg font-semibold">Документы</h2>
+            {documentsQuery.isLoading && (
           <p className="mt-2 text-slate-600">Загрузка…</p>
         )}
         {documentsQuery.data?.length === 0 && (
@@ -282,6 +361,8 @@ export default function DealDetail() {
             </tbody>
           </table>
         </div>
+          </div>
+        )}
       </div>
 
       {viewerError && (

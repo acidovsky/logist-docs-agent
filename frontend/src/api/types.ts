@@ -75,6 +75,14 @@ export function getDealStatusClass(status: DealStatus): string {
     : 'rounded bg-amber-100 px-2 py-1 text-xs text-amber-800'
 }
 
+// Заготовка для будущих извлечённых полей сделки.
+export interface ExtractedField {
+  key: string
+  label: string
+  value: string | null
+  confidence?: number | null
+}
+
 // Распознанный текст конкретного документа.
 export interface DocumentText {
   document_id: number
