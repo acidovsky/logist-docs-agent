@@ -4,6 +4,7 @@ import type {
   Deal,
   DealStatus,
   DocumentItem,
+  DocumentStates,
   DocumentText,
 } from './types'
 
@@ -52,6 +53,12 @@ export async function deleteDeal(dealId: number): Promise<void> {
 // Документы сделки.
 export async function getDocuments(dealId: number): Promise<DocumentItem[]> {
   const response = await client.get<DocumentItem[]>(`/deals/${dealId}/documents`)
+  return response.data
+}
+
+// Наличные документы всех сделок для списка.
+export async function getDocumentStates(): Promise<DocumentStates> {
+  const response = await client.get<DocumentStates>('/document-states')
   return response.data
 }
 

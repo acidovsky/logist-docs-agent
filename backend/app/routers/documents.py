@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..auth import get_current_user
 from ..database import get_session
@@ -192,6 +192,33 @@ def get_document_text(
         document_id=document_id,
         ocr_text=document.ocr_text,
     )
+
+
+@router.get("/document-states", response_model=dict[int, list[str]])
+def list_document_states(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict[int, list[str]]:
+    """Вернуть наличные типы документов по всем сделкам пользователя."""
+    deal_ids = session.exec(
+        select(Deal.id).where(Deal.owner_id == current_user.id)
+    ).all()
+    states: dict[int, list[str]] = {}
+    if not deal_ids:
+        return states
+
+    rows = session.exec(
+        select(Document.deal_id, Document.doc_type).where(
+            col(Document.deal_id).in_(deal_ids)
+        )
+    ).all()
+    for deal_id, doc_type in rows:
+        if not doc_type:
+            continue
+        types = states.setdefault(deal_id, [])
+        if doc_type not in types:
+            types.append(doc_type)
+    return states
 
 
 @router.get("/deals/{deal_id}/checklist/export")

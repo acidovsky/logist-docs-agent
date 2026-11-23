@@ -89,6 +89,9 @@ export interface DocumentText {
   ocr_text: string
 }
 
+// Наличные типы документов по сделкам для списка.
+export type DocumentStates = Record<string, string[]>
+
 export interface Checklist {
   present: string[]
   missing: string[]

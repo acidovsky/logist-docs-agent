@@ -2,8 +2,15 @@ import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
-import { createDeal, deleteDeal, getDeals } from '../api/deals'
-import { getDealStatusClass, getDealStatusLabel } from '../api/types'
+import {
+  createDeal,
+  deleteDeal,
+  getDocumentStates,
+  getDeals,
+} from '../api/deals'
+
+// Типы документов, которые показываем в списке сделок.
+const DOCUMENT_BADGES = ['ТТН', 'CMR', 'Счёт', 'Акт']
 
 export default function Deals() {
   const queryClient = useQueryClient()
@@ -13,6 +20,10 @@ export default function Deals() {
   const [formError, setFormError] = useState('')
 
   const dealsQuery = useQuery({ queryKey: ['deals'], queryFn: getDeals })
+  const statesQuery = useQuery({
+    queryKey: ['document-states'],
+    queryFn: getDocumentStates,
+  })
 
   const createMutation = useMutation({
     mutationFn: createDeal,
@@ -28,7 +39,10 @@ export default function Deals() {
 
   const deleteMutation = useMutation({
     mutationFn: deleteDeal,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['deals'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['deals'] })
+      queryClient.invalidateQueries({ queryKey: ['document-states'] })
+    },
   })
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
@@ -106,26 +120,40 @@ export default function Deals() {
         {dealsQuery.data?.map((deal) => (
           <article
             key={deal.id}
-            className="rounded-lg border border-slate-200 bg-white p-4"
+            className="flex flex-col rounded-lg border border-slate-200 bg-white p-4"
           >
-            <div className="flex items-center justify-between gap-4">
-              <Link
-                to={`/deals/${deal.id}`}
-                className="font-medium text-blue-600 hover:underline"
-              >
-                {deal.title}
-              </Link>
-              <span className={getDealStatusClass(deal.status)}>
-                {getDealStatusLabel(deal.status)}
-              </span>
-            </div>
+            <Link
+              to={`/deals/${deal.id}`}
+              className="font-medium text-blue-600 hover:underline"
+            >
+              {deal.title}
+            </Link>
             {deal.description && (
               <p className="mt-2 text-sm text-slate-600">{deal.description}</p>
             )}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {DOCUMENT_BADGES.map((name) => {
+                const present =
+                  statesQuery.data?.[String(deal.id)]?.includes(name) ?? false
+                return (
+                  <span
+                    key={name}
+                    title={present ? `${name} загружен` : `${name} отсутствует`}
+                    className={
+                      present
+                        ? 'rounded bg-green-100 px-1.5 py-0.5 text-xs font-medium text-green-800'
+                        : 'rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-600 line-through'
+                    }
+                  >
+                    {name}
+                  </span>
+                )
+              })}
+            </div>
             <button
               type="button"
               onClick={() => deleteMutation.mutate(deal.id)}
-              className="mt-3 text-sm text-red-600 hover:underline"
+              className="mt-3 self-end text-sm text-red-600 hover:underline"
             >
               Удалить
             </button>
