@@ -4,6 +4,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useDropzone } from 'react-dropzone'
 import { getErrorMessage } from '../api/client'
 import {
+  formatConfidence,
+  formatUploadedAt,
+  getConfidenceClass,
   getDealStatusClass,
   getDealStatusLabel,
   type DocumentItem,
@@ -220,46 +223,65 @@ export default function DealDetail() {
         {documentsQuery.data?.length === 0 && (
           <p className="mt-2 text-slate-600">Документов пока нет.</p>
         )}
-        <ul className="mt-3 space-y-2">
-          {documentsQuery.data?.map((document) => (
-            <li
-              key={document.id}
-              className="flex items-center justify-between gap-4 rounded border border-slate-200 px-3 py-2"
-            >
-              <div>
-                <p className="font-medium">{document.filename}</p>
-                <p className="text-sm text-slate-600">
-                  {document.doc_type ?? 'Не определен'}
-                  {document.confidence !== null &&
-                    ` · уверенность ${Math.round(document.confidence * 100)}%`}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => void showSource(document.id)}
-                  className="text-sm text-blue-600 hover:underline"
+        <div className="mt-3 overflow-x-auto">
+          <table className="min-w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-600">
+                <th className="px-3 py-2 font-medium">Имя файла</th>
+                <th className="px-3 py-2 font-medium">Тип</th>
+                <th className="px-3 py-2 font-medium">Confidence</th>
+                <th className="px-3 py-2 font-medium">Дата загрузки</th>
+                <th className="px-3 py-2 text-right font-medium">Действия</th>
+              </tr>
+            </thead>
+            <tbody>
+              {documentsQuery.data?.map((document) => (
+                <tr
+                  key={document.id}
+                  className="border-b border-slate-100 last:border-0"
                 >
-                  Открыть исходник
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void showOcrText(document.id)}
-                  className="text-sm text-blue-600 hover:underline"
-                >
-                  Показать распознанный текст
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteDocument(document)}
-                  className="text-sm text-red-600 hover:underline"
-                >
-                  Удалить
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
+                  <td className="px-3 py-2 font-medium">{document.filename}</td>
+                  <td className="px-3 py-2">
+                    {document.doc_type ?? 'Не определен'}
+                  </td>
+                  <td className="px-3 py-2">
+                    <span className={getConfidenceClass(document.confidence)}>
+                      {formatConfidence(document.confidence)}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 text-slate-600">
+                    {formatUploadedAt(document.uploaded_at)}
+                  </td>
+                  <td className="px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void showSource(document.id)}
+                        className="text-sm text-blue-600 hover:underline"
+                      >
+                        Открыть исходник
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void showOcrText(document.id)}
+                        className="text-sm text-blue-600 hover:underline"
+                      >
+                        Показать распознанный текст
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocument(document)}
+                        className="text-sm text-red-600 hover:underline"
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {viewerError && (

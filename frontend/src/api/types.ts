@@ -35,6 +35,35 @@ export interface DocumentItem {
   uploaded_at: string
 }
 
+// Порог, ниже которого уверенность распознавания считается низкой.
+const LOW_CONFIDENCE_THRESHOLD = 0.8
+
+// Подпись уверенности: прочерк, если значение не распознано.
+export function formatConfidence(confidence: number | null): string {
+  return confidence === null ? '—' : `${Math.round(confidence * 100)}%`
+}
+
+// Подсветка низкой уверенности в списке документов.
+export function getConfidenceClass(confidence: number | null): string {
+  if (confidence === null) return 'text-slate-500'
+  return confidence < LOW_CONFIDENCE_THRESHOLD
+    ? 'rounded bg-red-100 px-2 py-1 font-medium text-red-700'
+    : 'rounded bg-green-50 px-2 py-1 text-slate-700'
+}
+
+// Читаемая локальная дата загрузки документа.
+export function formatUploadedAt(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
 // Подпись и цвет статуса сделки, общие для списка и карточки.
 export function getDealStatusLabel(status: DealStatus): string {
   return status === 'complete' ? 'Комплектная' : 'Открыта'
