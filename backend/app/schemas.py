@@ -76,6 +76,13 @@ class DocumentRead(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class DocumentTextRead(BaseModel):
+    """Распознанный текст документа."""
+
+    document_id: int
+    ocr_text: str
+
+
 class UserLogin(BaseModel):
     """Вход пользователя."""
 

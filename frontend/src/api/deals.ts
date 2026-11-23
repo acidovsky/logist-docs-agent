@@ -1,5 +1,11 @@
 import { client } from './client'
-import type { Checklist, Deal, DealStatus, DocumentItem } from './types'
+import type {
+  Checklist,
+  Deal,
+  DealStatus,
+  DocumentItem,
+  DocumentText,
+} from './types'
 
 // Поля для создания сделки.
 export interface DealCreate {
@@ -67,6 +73,23 @@ export async function uploadDocuments(
     formData,
   )
   return response.data
+}
+
+// Распознанный текст документа.
+export async function getDocumentText(documentId: number): Promise<DocumentText> {
+  const response = await client.get<DocumentText>(`/documents/${documentId}/text`)
+  return response.data
+}
+
+// Открыть исходный файл в новой вкладке. Токен передаётся заголовком,
+// поэтому обычная ссылка не подойдёт — качаем blob и открываем через объектный URL.
+export async function openDocumentFile(documentId: number): Promise<void> {
+  const response = await client.get<Blob>(`/documents/${documentId}/file`, {
+    responseType: 'blob',
+  })
+  const objectUrl = URL.createObjectURL(response.data)
+  window.open(objectUrl, '_blank', 'noopener,noreferrer')
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
 }
 
 // Удаление документа.

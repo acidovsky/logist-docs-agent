@@ -5,12 +5,13 @@ import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 
 from ..auth import get_current_user
 from ..database import get_session
 from ..models import Deal, Document, User, utcnow
-from ..schemas import ChecklistRead, DocumentRead
+from ..schemas import ChecklistRead, DocumentRead, DocumentTextRead
 from ..services import classifier, ocr
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,24 @@ UPLOAD_DIR = Path("uploads")
 REQUIRED_DOCUMENTS = ["ТТН", "CMR", "Счёт", "Акт"]
 DOCUMENT_TYPES = ["ТТН", "CMR", "Счёт", "Акт", "Другое"]
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
+
+
+def _get_owned_document(
+    document_id: int,
+    current_user: User,
+    session: Session,
+) -> Document:
+    """Найти документ и проверить права на его сделку."""
+    document = session.exec(
+        select(Document).where(Document.id == document_id)
+    ).first()
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    _get_owned_deal(document.deal_id, current_user, session)
+    return document
 
 
 def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
@@ -133,6 +152,46 @@ def get_checklist(
     )
 
 
+@router.get("/documents/{document_id}/file")
+def get_document_file(
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> FileResponse:
+    """Отдать исходный файл документа на просмотр."""
+    document = _get_owned_document(document_id, current_user, session)
+    file_path = Path(document.file_path).resolve()
+    upload_root = UPLOAD_DIR.resolve()
+
+    # Не разрешаем выход за пределы каталога загрузок.
+    if upload_root not in file_path.parents or not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found",
+        )
+
+    return FileResponse(path=file_path, filename=document.filename)
+
+
+@router.get("/documents/{document_id}/text", response_model=DocumentTextRead)
+def get_document_text(
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> DocumentTextRead:
+    """Отдать распознанный текст документа."""
+    document = _get_owned_document(document_id, current_user, session)
+    if not document.ocr_text:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="OCR text not found",
+        )
+    return DocumentTextRead(
+        document_id=document_id,
+        ocr_text=document.ocr_text,
+    )
+
+
 @router.delete("/documents/{document_id}")
 def delete_document(
     document_id: int,
@@ -140,17 +199,7 @@ def delete_document(
     session: Session = Depends(get_session),
 ) -> dict[str, bool]:
     """Удалить документ и его файл с диска."""
-    document = session.exec(
-        select(Document).where(Document.id == document_id)
-    ).first()
-    if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found",
-        )
-
-    # Проверяем, что сделка документа принадлежит текущему пользователю.
-    _get_owned_deal(document.deal_id, current_user, session)
+    document = _get_owned_document(document_id, current_user, session)
 
     file_path = Path(document.file_path)
     if file_path.exists():

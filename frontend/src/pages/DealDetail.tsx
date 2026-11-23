@@ -7,7 +7,9 @@ import {
   deleteDocument,
   getChecklist,
   getDeal,
+  getDocumentText,
   getDocuments,
+  openDocumentFile,
   updateDeal,
   uploadDocuments,
 } from '../api/deals'
@@ -18,6 +20,9 @@ export default function DealDetail() {
   const enabled = Number.isFinite(id) && id > 0
   const queryClient = useQueryClient()
   const [uploadError, setUploadError] = useState('')
+  // Текст OCR, открытый в окне просмотра, и ошибка просмотра документа.
+  const [ocrText, setOcrText] = useState<{ documentId: number; text: string } | null>(null)
+  const [viewerError, setViewerError] = useState('')
 
   const dealQuery = useQuery({
     queryKey: ['deal', id],
@@ -53,6 +58,27 @@ export default function DealDetail() {
     mutationFn: deleteDocument,
     onSuccess: refreshDealData,
   })
+
+  // Просмотр исходника: файл качается с токеном и открывается во вкладке.
+  async function showSource(documentId: number): Promise<void> {
+    setViewerError('')
+    try {
+      await openDocumentFile(documentId)
+    } catch (error) {
+      setViewerError(getErrorMessage(error))
+    }
+  }
+
+  // Просмотр распознанного текста в модальном окне.
+  async function showOcrText(documentId: number): Promise<void> {
+    setViewerError('')
+    try {
+      const data = await getDocumentText(documentId)
+      setOcrText({ documentId, text: data.ocr_text })
+    } catch (error) {
+      setViewerError(getErrorMessage(error))
+    }
+  }
 
   const statusMutation = useMutation({
     mutationFn: () => updateDeal(id, { status: 'complete' }),
@@ -175,17 +201,59 @@ export default function DealDetail() {
                     ` · уверенность ${Math.round(document.confidence * 100)}%`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => deleteDocMutation.mutate(document.id)}
-                className="text-sm text-red-600 hover:underline"
-              >
-                Удалить
-              </button>
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => void showSource(document.id)}
+                  className="text-sm text-blue-600 hover:underline"
+                >
+                  Открыть исходник
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void showOcrText(document.id)}
+                  className="text-sm text-blue-600 hover:underline"
+                >
+                  Показать распознанный текст
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteDocMutation.mutate(document.id)}
+                  className="text-sm text-red-600 hover:underline"
+                >
+                  Удалить
+                </button>
+              </div>
             </li>
           ))}
         </ul>
       </div>
+
+      {viewerError && (
+        <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          {viewerError}
+        </p>
+      )}
+
+      {ocrText && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[80vh] w-full max-w-2xl overflow-hidden rounded-lg bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold">Распознанный текст</h2>
+              <button
+                type="button"
+                onClick={() => setOcrText(null)}
+                className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
+              >
+                Закрыть
+              </button>
+            </div>
+            <pre className="mt-3 max-h-[60vh] overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-sm">
+              {ocrText.text}
+            </pre>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

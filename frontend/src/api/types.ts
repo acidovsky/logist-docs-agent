@@ -35,6 +35,12 @@ export interface DocumentItem {
   uploaded_at: string
 }
 
+// Распознанный текст конкретного документа.
+export interface DocumentText {
+  document_id: number
+  ocr_text: string
+}
+
 export interface Checklist {
   present: string[]
   missing: string[]
