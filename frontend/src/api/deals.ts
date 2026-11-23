@@ -75,6 +75,21 @@ export async function uploadDocuments(
   return response.data
 }
 
+// Скачать чек-лист в CSV. Файл качается с токеном через blob.
+export async function downloadChecklistCsv(dealId: number): Promise<void> {
+  const response = await client.get<Blob>(`/deals/${dealId}/checklist/export`, {
+    responseType: 'blob',
+  })
+  const objectUrl = URL.createObjectURL(response.data)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = `checklist_${dealId}.csv`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+}
+
 // Распознанный текст документа.
 export async function getDocumentText(documentId: number): Promise<DocumentText> {
   const response = await client.get<DocumentText>(`/documents/${documentId}/text`)

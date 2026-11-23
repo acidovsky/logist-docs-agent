@@ -5,6 +5,7 @@ import { useDropzone } from 'react-dropzone'
 import { getErrorMessage } from '../api/client'
 import {
   deleteDocument,
+  downloadChecklistCsv,
   getChecklist,
   getDeal,
   getDocumentText,
@@ -58,6 +59,16 @@ export default function DealDetail() {
     mutationFn: deleteDocument,
     onSuccess: refreshDealData,
   })
+
+  // Выгрузка чек-листа в CSV через браузерное скачивание.
+  async function exportChecklist(): Promise<void> {
+    setViewerError('')
+    try {
+      await downloadChecklistCsv(id)
+    } catch (error) {
+      setViewerError(getErrorMessage(error))
+    }
+  }
 
   // Просмотр исходника: файл качается с токеном и открывается во вкладке.
   async function showSource(documentId: number): Promise<void> {
@@ -158,7 +169,16 @@ export default function DealDetail() {
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h2 className="text-lg font-semibold">Чек-лист комплектности</h2>
+        <div className="flex items-center justify-between gap-4">
+          <h2 className="text-lg font-semibold">Чек-лист комплектности</h2>
+          <button
+            type="button"
+            onClick={() => void exportChecklist()}
+            className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-50"
+          >
+            Экспорт в CSV
+          </button>
+        </div>
         {checklistQuery.isLoading && (
           <p className="mt-2 text-slate-600">Проверяем…</p>
         )}

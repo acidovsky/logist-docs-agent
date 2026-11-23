@@ -1,11 +1,13 @@
 """Роутер документов сделки: загрузка, список, чек-лист и удаление."""
 
+import csv
+import io
 import logging
 import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlmodel import Session, select
 
 from ..auth import get_current_user
@@ -189,6 +191,47 @@ def get_document_text(
     return DocumentTextRead(
         document_id=document_id,
         ocr_text=document.ocr_text,
+    )
+
+
+@router.get("/deals/{deal_id}/checklist/export")
+def export_checklist(
+    deal_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Сформировать чек-лист сделки в CSV для выгрузки."""
+    _get_owned_deal(deal_id, current_user, session)
+    documents = session.exec(
+        select(Document).where(Document.deal_id == deal_id)
+    ).all()
+
+    output = io.StringIO()
+    # Разделитель точка с запятой и BOM нужны для корректного открытия в Excel.
+    writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+    writer.writerow(["Имя файла", "Тип", "Статус", "Уверенность", "Дата загрузки"])
+
+    for doc in documents:
+        writer.writerow(
+            [
+                doc.filename,
+                doc.doc_type or "Не определен",
+                "загружен",
+                "" if doc.confidence is None else f"{doc.confidence:.2f}",
+                doc.uploaded_at.isoformat(),
+            ]
+        )
+
+    found_types = {doc.doc_type for doc in documents}
+    for name in REQUIRED_DOCUMENTS:
+        if name not in found_types:
+            writer.writerow(["", name, "отсутствует", "", ""])
+
+    content = "\ufeff" + output.getvalue()
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="checklist_{deal_id}.csv"'},
     )
 
 
