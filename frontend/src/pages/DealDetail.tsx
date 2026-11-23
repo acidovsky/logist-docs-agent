@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useDropzone } from 'react-dropzone'
 import { getErrorMessage } from '../api/client'
+import { getDealStatusClass, getDealStatusLabel } from '../api/types'
 import {
   deleteDocument,
   downloadChecklistCsv,
@@ -132,8 +133,8 @@ export default function DealDetail() {
         </Link>
         <div className="mt-2 flex items-center justify-between gap-4">
           <h1 className="text-2xl font-semibold">{dealQuery.data?.title}</h1>
-          <span className="rounded bg-slate-200 px-2 py-1 text-xs text-slate-700">
-            {dealQuery.data?.status === 'open' ? 'Открыта' : 'Завершена'}
+          <span className={getDealStatusClass(dealQuery.data?.status ?? 'open')}>
+            {getDealStatusLabel(dealQuery.data?.status ?? 'open')}
           </span>
         </div>
         {dealQuery.data?.description && (
@@ -146,7 +147,7 @@ export default function DealDetail() {
             disabled={statusMutation.isPending}
             className="mt-3 rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 disabled:opacity-50"
           >
-            Отметить завершённой
+            Отметить как комплектную
           </button>
         )}
       </div>

@@ -35,6 +35,17 @@ export interface DocumentItem {
   uploaded_at: string
 }
 
+// Подпись и цвет статуса сделки, общие для списка и карточки.
+export function getDealStatusLabel(status: DealStatus): string {
+  return status === 'complete' ? 'Комплектная' : 'Открыта'
+}
+
+export function getDealStatusClass(status: DealStatus): string {
+  return status === 'complete'
+    ? 'rounded bg-green-100 px-2 py-1 text-xs text-green-800'
+    : 'rounded bg-amber-100 px-2 py-1 text-xs text-amber-800'
+}
+
 // Распознанный текст конкретного документа.
 export interface DocumentText {
   document_id: number

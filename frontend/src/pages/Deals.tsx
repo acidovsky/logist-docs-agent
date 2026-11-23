@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
 import { createDeal, deleteDeal, getDeals } from '../api/deals'
+import { getDealStatusClass, getDealStatusLabel } from '../api/types'
 
 export default function Deals() {
   const queryClient = useQueryClient()
@@ -114,14 +115,8 @@ export default function Deals() {
               >
                 {deal.title}
               </Link>
-              <span
-                className={
-                  deal.status === 'open'
-                    ? 'rounded bg-amber-100 px-2 py-1 text-xs text-amber-800'
-                    : 'rounded bg-green-100 px-2 py-1 text-xs text-green-800'
-                }
-              >
-                {deal.status === 'open' ? 'Открыта' : 'Завершена'}
+              <span className={getDealStatusClass(deal.status)}>
+                {getDealStatusLabel(deal.status)}
               </span>
             </div>
             {deal.description && (
