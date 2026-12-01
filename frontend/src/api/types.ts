@@ -14,12 +14,37 @@ export interface Token {
 
 export type DealStatus = 'open' | 'complete'
 
+// Разделы полей сделки: используются в бейджах списка и страницы сделки.
+export const SECTION_TABS = [
+  { key: 'transportations', label: 'Перевозки' },
+  { key: 'counterparties', label: 'Контрагенты' },
+  { key: 'drivers', label: 'Водители' },
+  { key: 'vehicles', label: 'Транспорт' },
+  { key: 'cargo', label: 'Груз' },
+  { key: 'route', label: 'Маршрут' },
+  { key: 'cost', label: 'Стоимость' },
+  { key: 'events', label: 'События' },
+] as const
+
+export interface Checklist {
+  present: string[]
+  missing: string[]
+  present_keys: string[]
+  missing_keys: string[]
+}
+
 export interface Deal {
   id: number
   title: string
-  description: string | null
   status: DealStatus
   owner_id: number
+  owner_email: string
+  is_owner: boolean
+  checklist: Checklist
+  // Документы с типом «Другое» (как в таблице документов).
+  other_count: number
+  // Число записей со значениями в каждом разделе полей.
+  tab_counts: Record<string, number>
   created_at: string
   updated_at: string
 }
@@ -30,10 +55,35 @@ export interface DocumentItem {
   doc_type: string | null
   filename: string
   file_path: string
+  tab_key: string | null
+  tab_label: string
   ocr_text: string | null
   confidence: number | null
+  // Откуда взялся тип: ocr, filename, header, context, llm или manual.
+  doc_type_source: string | null
+  // Ручной тип не перезаписывается автоматической классификацией.
+  doc_type_manual: boolean
   uploaded_at: string
 }
+
+// Резервный список на случай недоступности API типов (совпадает с backend).
+export const FALLBACK_DOCUMENT_TYPES: string[] = [
+  'ТТН',
+  'CMR',
+  'Счёт',
+  'Акт',
+  'СТС',
+  'Паспорт',
+  'ВУ',
+  'ДОПОГ',
+  'Договор',
+  'Реквизиты',
+  'Выписка ЕГРН',
+  'Уведомление',
+  'Анкета',
+  'Коммерческое предложение',
+  'Другое',
+]
 
 // Порог, ниже которого уверенность распознавания считается низкой.
 const LOW_CONFIDENCE_THRESHOLD = 0.8
@@ -83,16 +133,64 @@ export interface ExtractedField {
   confidence?: number | null
 }
 
+// Источник значения поля: OCR документа, ручной ввод, Saby или системное значение.
+export type FieldSource = 'ocr' | 'manual' | 'system' | 'saby' | 'empty'
+
+export interface FieldValue {
+  key: string
+  label: string
+  value: string | null
+  confidence: number | null
+  source: FieldSource
+  source_document_id: number | null
+}
+
+// Одна запись внутри вкладки (например, одно транспортное средство).
+export interface FieldRow {
+  id: string
+  values: FieldValue[]
+}
+
+// Вкладка, соответствующая листу исходной таблицы ODS.
+export interface FieldTab {
+  key: string
+  label: string
+  rows: FieldRow[]
+}
+
+// Все поля сделки по вкладкам.
+export interface DealFields {
+  deal_id: number
+  tabs: FieldTab[]
+}
+
 // Распознанный текст конкретного документа.
 export interface DocumentText {
   document_id: number
   ocr_text: string
 }
 
-// Наличные типы документов по сделкам для списка.
-export type DocumentStates = Record<string, string[]>
+// Входящий документ Saby, из которого получен контрагент.
+export interface SabyDocument {
+  id: string
+  type: string
+  type_name: string
+  number: string
+  date: string
+  state: string
+}
 
-export interface Checklist {
-  present: string[]
-  missing: string[]
+// Контрагент из входящих документов Saby.
+export interface SabyCounterparty {
+  inn: string
+  kpp: string
+  name: string
+  full_name: string
+  address: string
+  kind: string
+  edo_id: string
+  documents_count: number
+  document_types: Record<string, number>
+  last_document_date: string
+  documents: SabyDocument[]
 }

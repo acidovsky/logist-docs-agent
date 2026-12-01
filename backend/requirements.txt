@@ -10,5 +10,7 @@ python-dotenv
 openai
 pytesseract
 pdf2image
+pymupdf
 Pillow
+olefile
 pyyaml

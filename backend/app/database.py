@@ -3,6 +3,7 @@
 import os
 
 from dotenv import load_dotenv
+from sqlalchemy import inspect
 from sqlmodel import Session, SQLModel, create_engine
 
 load_dotenv()
@@ -20,9 +21,34 @@ else:
     engine = create_engine(DATABASE_URL, echo=False)
 
 
+def _ensure_document_columns() -> None:
+    """Добавить новые поля документа в уже существующую БД.
+
+    create_all не меняет структуру готовых таблиц, поэтому колонки,
+    появившиеся после первого запуска, добавляем явно.
+    """
+    if "document" not in inspect(engine).get_table_names():
+        return
+    existing = {column["name"] for column in inspect(engine).get_columns("document")}
+    statements: list[str] = []
+    if "doc_type_source" not in existing:
+        statements.append(
+            "ALTER TABLE document ADD COLUMN doc_type_source VARCHAR DEFAULT 'ocr'"
+        )
+    if "doc_type_manual" not in existing:
+        statements.append(
+            "ALTER TABLE document ADD COLUMN doc_type_manual BOOLEAN DEFAULT 0"
+        )
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.exec_driver_sql(statement)
+
+
 def create_db_and_tables() -> None:
-    """Создать таблицы при первом запуске."""
+    """Создать таблицы при первом запуске и обновить структуру документа."""
     SQLModel.metadata.create_all(engine)
+    _ensure_document_columns()
 
 
 def get_session():

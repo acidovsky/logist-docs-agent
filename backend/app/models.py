@@ -1,9 +1,12 @@
-"""Модели SQLModel: пользователь, сделка, документ."""
+"""Модели SQLModel: пользователь, сделка, документ, поля сделки."""
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
+from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
+
+from .field_schema import OTHER_TAB_KEY, tab_label as resolve_tab_label
 
 
 def utcnow() -> datetime:
@@ -26,7 +29,6 @@ class Deal(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     title: str
-    description: Optional[str] = None
     status: str = "open"  # open | complete
     owner_id: int = Field(foreign_key="user.id", index=True)
     created_at: datetime = Field(default_factory=utcnow)
@@ -44,6 +46,31 @@ class Document(SQLModel, table=True):
     doc_type: Optional[str] = None
     filename: str
     file_path: str
+    # Ключ раздела полей, к которому привязан документ. Пустое значение —
+    # старые документы и документы, загруженные в раздел «Другое».
+    tab_key: Optional[str] = None
     ocr_text: Optional[str] = None
     confidence: Optional[float] = None
+    # Источник авто-классификации: ocr, filename, header, context, llm, manual.
+    doc_type_source: Optional[str] = "ocr"
+    # Ручной тип не должен перезаписываться повторной классификацией.
+    doc_type_manual: bool = False
     uploaded_at: datetime = Field(default_factory=utcnow)
+
+    @property
+    def tab_label(self) -> str:
+        """Подпись раздела для ответа API."""
+        return resolve_tab_label(self.tab_key or OTHER_TAB_KEY)
+
+
+class DealFields(SQLModel, table=True):
+    """Распознанные и вручную заполненные поля сделки.
+
+    Данные хранятся одним JSON-документом: вкладка -> список строк -> значения.
+    Такой формат позволяет добавлять несколько записей на вкладку
+    (например, несколько транспортных средств) без жёсткой схемы БД.
+    """
+
+    deal_id: int = Field(primary_key=True, foreign_key="deal.id")
+    rows: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+    updated_at: datetime = Field(default_factory=utcnow)

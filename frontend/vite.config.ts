@@ -6,6 +6,10 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    // Слушаем IPv4, чтобы туннель Tuna мог подключиться к 127.0.0.1.
+    host: '127.0.0.1',
+    // Разрешаем доступ через внешний туннель Tuna.
+    allowedHosts: ['.a.tuna.free'],
     proxy: {
       '/api': 'http://localhost:8000',
     },

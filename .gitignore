@@ -6,6 +6,10 @@ venv/
 
 # Секреты
 .env
+.saby.local.json
+
+# Документы, скачанные из Saby
+saby_docs/
 
 # Aider
 .aider*

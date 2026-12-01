@@ -28,11 +28,19 @@ class UserRead(UserBase):
     model_config = {"from_attributes": True}
 
 
+class ChecklistRead(BaseModel):
+    """Результат проверки комплектности по полям сделки."""
+
+    present: list[str]
+    missing: list[str]
+    present_keys: list[str] = []
+    missing_keys: list[str] = []
+
+
 class DealBase(BaseModel):
     """Базовые поля сделки."""
 
     title: str
-    description: Optional[str] = None
 
 
 class DealCreate(DealBase):
@@ -45,7 +53,6 @@ class DealUpdate(BaseModel):
     """Частичное обновление сделки."""
 
     title: Optional[str] = None
-    description: Optional[str] = None
     status: Optional[str] = None
 
 
@@ -55,6 +62,13 @@ class DealRead(DealBase):
     id: int
     status: str
     owner_id: int
+    owner_email: str = ""
+    is_owner: bool = True
+    checklist: ChecklistRead
+    # Количество документов с типом «Другое» (как в таблице документов).
+    other_count: int = 0
+    # Число записей со значениями по каждому разделу полей сделки.
+    tab_counts: dict[str, int] = {}
     created_at: datetime
     updated_at: datetime
 
@@ -69,11 +83,21 @@ class DocumentRead(BaseModel):
     doc_type: Optional[str] = None
     filename: str
     file_path: str
+    tab_key: Optional[str] = None
+    tab_label: str = "Без раздела"
     ocr_text: Optional[str] = None
     confidence: Optional[float] = None
+    doc_type_source: Optional[str] = "ocr"
+    doc_type_manual: bool = False
     uploaded_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class DocumentTypeUpdate(BaseModel):
+    """Ручная смена типа документа."""
+
+    doc_type: str
 
 
 class DocumentTextRead(BaseModel):
@@ -103,8 +127,85 @@ class TokenData(BaseModel):
     email: str
 
 
-class ChecklistRead(BaseModel):
-    """Результат проверки комплектности пакета документов."""
+class FieldValueRead(BaseModel):
+    """Значение одного поля в строке."""
 
-    present: list[str]
-    missing: list[str]
+    key: str
+    label: str
+    value: Optional[str] = None
+    confidence: Optional[float] = None
+    source: str = "empty"  # ocr | manual | system | saby | empty
+    source_document_id: Optional[int] = None
+
+
+class FieldRowRead(BaseModel):
+    """Одна строка (запись) внутри вкладки."""
+
+    id: str
+    values: list[FieldValueRead]
+
+
+class FieldTabRead(BaseModel):
+    """Вкладка с набором строк."""
+
+    key: str
+    label: str
+    rows: list[FieldRowRead]
+
+
+class DealFieldsRead(BaseModel):
+    """Все поля сделки по вкладкам."""
+
+    deal_id: int
+    tabs: list[FieldTabRead]
+
+
+class FieldValuePatch(BaseModel):
+    """Ручное обновление одного поля."""
+
+    tab: str
+    row_id: str
+    field_key: str
+    value: Optional[str] = None
+
+
+class FieldRowCreate(BaseModel):
+    """Запрос на добавление строки во вкладку."""
+
+    tab: str
+
+
+class SabyDocumentRead(BaseModel):
+    """Входящий документ Saby, из которого получен контрагент."""
+
+    id: str
+    type: str
+    type_name: str
+    number: str
+    date: str
+    state: str
+
+
+class SabyCounterpartyRead(BaseModel):
+    """Контрагент из входящих документов Saby."""
+
+    inn: str
+    kpp: str
+    name: str
+    full_name: str
+    address: str
+    kind: str
+    edo_id: str
+    documents_count: int
+    document_types: dict[str, int]
+    last_document_date: str
+    documents: list[SabyDocumentRead]
+
+
+class SabyImportRequest(BaseModel):
+    """Запрос на перенос контрагентов в сделку."""
+
+    inns: list[str]
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    refresh: bool = False

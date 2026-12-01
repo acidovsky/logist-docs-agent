@@ -2,28 +2,33 @@ import { client } from './client'
 import type {
   Checklist,
   Deal,
+  DealFields,
   DealStatus,
   DocumentItem,
-  DocumentStates,
   DocumentText,
+  SabyCounterparty,
 } from './types'
 
 // Поля для создания сделки.
 export interface DealCreate {
   title: string
-  description?: string
 }
 
 // Поля для частичного обновления сделки.
 export interface DealUpdate {
   title?: string
-  description?: string
   status?: DealStatus
 }
 
-// Список сделок текущего пользователя.
-export async function getDeals(): Promise<Deal[]> {
-  const response = await client.get<Deal[]>('/deals')
+// Фильтры списка сделок.
+export interface DealFilters {
+  mine?: boolean
+  open?: boolean
+}
+
+// Список сделок с учётом фильтров «мои» и «открытые».
+export async function getDeals(filters: DealFilters = {}): Promise<Deal[]> {
+  const response = await client.get<Deal[]>('/deals', { params: filters })
   return response.data
 }
 
@@ -56,12 +61,6 @@ export async function getDocuments(dealId: number): Promise<DocumentItem[]> {
   return response.data
 }
 
-// Наличные документы всех сделок для списка.
-export async function getDocumentStates(): Promise<DocumentStates> {
-  const response = await client.get<DocumentStates>('/document-states')
-  return response.data
-}
-
 // Чек-лист комплектности.
 export async function getChecklist(dealId: number): Promise<Checklist> {
   const response = await client.get<Checklist>(`/deals/${dealId}/checklist`)
@@ -72,12 +71,14 @@ export async function getChecklist(dealId: number): Promise<Checklist> {
 export async function uploadDocuments(
   dealId: number,
   files: File[],
+  tab: string,
 ): Promise<DocumentItem[]> {
   const formData = new FormData()
   files.forEach((file) => formData.append('files', file))
   const response = await client.post<DocumentItem[]>(
     `/deals/${dealId}/documents`,
     formData,
+    { params: { tab } },
   )
   return response.data
 }
@@ -114,7 +115,106 @@ export async function openDocumentFile(documentId: number): Promise<void> {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
 }
 
+// Все допустимые типы документов (для ручной корректировки).
+export async function getDocumentTypes(): Promise<string[]> {
+  const response = await client.get<string[]>('/document-types')
+  return response.data
+}
+
+// Ручная смена типа документа.
+export async function updateDocumentType(
+  documentId: number,
+  docType: string,
+): Promise<DocumentItem> {
+  const response = await client.patch<DocumentItem>(
+    `/documents/${documentId}/type`,
+    { doc_type: docType },
+  )
+  return response.data
+}
+
 // Удаление документа.
 export async function deleteDocument(documentId: number): Promise<void> {
   await client.delete(`/documents/${documentId}`)
+}
+
+// Все вкладки и поля сделки.
+export async function getDealFields(dealId: number): Promise<DealFields> {
+  const response = await client.get<DealFields>(`/deals/${dealId}/fields`)
+  return response.data
+}
+
+// Параметры ручного обновления одного поля.
+export interface FieldValueInput {
+  tab: string
+  row_id: string
+  field_key: string
+  value: string | null
+}
+
+// Сохранить значение поля, введённое пользователем.
+export async function updateDealField(
+  dealId: number,
+  input: FieldValueInput,
+): Promise<DealFields> {
+  const response = await client.patch<DealFields>(
+    `/deals/${dealId}/fields/values`,
+    input,
+  )
+  return response.data
+}
+
+// Добавить строку во вкладку.
+export async function addFieldRow(
+  dealId: number,
+  tab: string,
+): Promise<DealFields> {
+  const response = await client.post<DealFields>(
+    `/deals/${dealId}/fields/rows`,
+    { tab },
+  )
+  return response.data
+}
+
+// Удалить строку из вкладки.
+export async function deleteFieldRow(
+  dealId: number,
+  tab: string,
+  rowId: string,
+): Promise<DealFields> {
+  const response = await client.delete<DealFields>(
+    `/deals/${dealId}/fields/rows/${encodeURIComponent(rowId)}`,
+    { params: { tab } },
+  )
+  return response.data
+}
+
+// Параметры запроса контрагентов из входящих документов Saby.
+export interface SabyQuery {
+  date_from?: string
+  date_to?: string
+  refresh?: boolean
+}
+
+// Список контрагентов из входящих документов Saby.
+export async function getSabyCounterparties(
+  params: SabyQuery = {},
+): Promise<SabyCounterparty[]> {
+  const response = await client.get<SabyCounterparty[]>(
+    '/saby/counterparties',
+    { params },
+  )
+  return response.data
+}
+
+// Перенести выбранных контрагентов в карточку сделки.
+export async function importSabyCounterparties(
+  dealId: number,
+  input: SabyQuery & { inns: string[] },
+): Promise<DealFields> {
+  const response = await client.post<DealFields>(
+    `/deals/${dealId}/saby/counterparties`,
+    input,
+  )
+  return response.data
 }

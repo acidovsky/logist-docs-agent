@@ -1,22 +1,55 @@
 """Точка входа FastAPI-приложения."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlmodel import SQLModel
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlmodel import Session, select
 
-from .database import engine, create_db_and_tables
+from .database import create_db_and_tables, engine
 from . import models  # noqa: F401 — регистрация моделей в метаданных
 from .routers import auth as auth_router
 from .routers import deals as deals_router
 from .routers import documents as documents_router
+from .routers import fields as fields_router
+from .routers import saby as saby_router
+from .services import field_checklist
+from .models import Deal, utcnow
+
+
+def _migrate_document_tab_key() -> None:
+    """Добавить колонку раздела документа, если её ещё нет."""
+    with engine.begin() as connection:
+        columns = {
+            row[1] for row in connection.exec_driver_sql("PRAGMA table_info(document)")
+        }
+        if "tab_key" not in columns:
+            connection.exec_driver_sql("ALTER TABLE document ADD COLUMN tab_key VARCHAR")
+
+
+def _normalize_deal_statuses() -> None:
+    """Вернуть в открытые сделки, отмеченные комплектными без полей."""
+    with Session(engine) as session:
+        deals = session.exec(
+            select(Deal).where(Deal.status == "complete")
+        ).all()
+        for deal in deals:
+            if field_checklist.get_checklist(session, deal.id).missing:
+                deal.status = "open"
+                deal.updated_at = utcnow()
+                session.add(deal)
+        session.commit()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Создать таблицы при старте и корректно закрыть ресурсы."""
     create_db_and_tables()
+    _migrate_document_tab_key()
+    _normalize_deal_statuses()
     yield
 
 
@@ -39,9 +72,36 @@ app.add_middleware(
 app.include_router(auth_router.router)
 app.include_router(deals_router.router)
 app.include_router(documents_router.router)
+app.include_router(fields_router.router)
+app.include_router(saby_router.router)
 
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
     """Проверка, что backend жив."""
     return {"status": "ok"}
+
+
+# Раздача собранного frontend из одной точки с backend.
+# Это упрощает локальный запуск и публикацию через один порт/туннель.
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+if FRONTEND_DIST.is_dir():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_frontend(full_path: str) -> FileResponse:
+        """Отдать файл из сборки frontend или index.html для SPA-маршрутов."""
+        if full_path.startswith("api/"):
+            # Неизвестные API-маршруты не должны отдавать HTML.
+            from fastapi import HTTPException, status
+
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+        file_path = (FRONTEND_DIST / full_path).resolve()
+        if full_path and FRONTEND_DIST.resolve() in file_path.parents and file_path.is_file():
+            return FileResponse(file_path)
+
+        return FileResponse(FRONTEND_DIST / "index.html")

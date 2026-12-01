@@ -6,15 +6,17 @@ import logging
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 from ..auth import get_current_user
 from ..database import get_session
+from ..document_types import DOCUMENT_TYPES
+from ..field_schema import OTHER_TAB_KEY, TAB_BY_KEY
 from ..models import Deal, Document, User, utcnow
-from ..schemas import ChecklistRead, DocumentRead, DocumentTextRead
-from ..services import classifier, ocr
+from ..schemas import ChecklistRead, DocumentRead, DocumentTextRead, DocumentTypeUpdate
+from ..services import classifier, deal_fields, field_checklist, ocr
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +25,72 @@ router = APIRouter(prefix="/api", tags=["documents"])
 # Папка для файлов относительно рабочей директории backend.
 UPLOAD_DIR = Path("uploads")
 
-# Обязательные документы и допустимые типы (пока хардкод на бэкенде).
-REQUIRED_DOCUMENTS = ["ТТН", "CMR", "Счёт", "Акт"]
-DOCUMENT_TYPES = ["ТТН", "CMR", "Счёт", "Акт", "Другое"]
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
+ALLOWED_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".pdf",
+    ".bmp", ".tif", ".tiff", ".webp",
+    ".doc", ".docx",
+}
+
+
+def _find_deal(deal_id: int, session: Session) -> Deal:
+    """Найти сделку по идентификатору."""
+    deal = session.get(Deal, deal_id)
+    if deal is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Deal not found",
+        )
+    return deal
+
+
+def _get_deal_for_read(deal_id: int, current_user: User, session: Session) -> Deal:
+    """Просмотр сделки доступен любому авторизованному пользователю."""
+    return _find_deal(deal_id, session)
+
+
+def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
+    """Изменить сделку может только её владелец."""
+    deal = _find_deal(deal_id, session)
+    if deal.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав доступа к сделке",
+        )
+    return deal
+
+
+def _resolve_upload_tab(tab: str) -> str | None:
+    """Проверить раздел загрузки. «Другое» означает документ без раздела."""
+    if tab == OTHER_TAB_KEY:
+        return None
+    if tab not in TAB_BY_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Неизвестный раздел полей сделки",
+        )
+    return tab
+
+
+def _find_document(document_id: int, session: Session) -> Document:
+    """Найти документ по идентификатору."""
+    document = session.get(Document, document_id)
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    return document
+
+
+def _get_read_document(
+    document_id: int,
+    current_user: User,
+    session: Session,
+) -> Document:
+    """Документ доступен для просмотра всем пользователям."""
+    document = _find_document(document_id, session)
+    _get_deal_for_read(document.deal_id, current_user, session)
+    return document
 
 
 def _get_owned_document(
@@ -34,33 +98,10 @@ def _get_owned_document(
     current_user: User,
     session: Session,
 ) -> Document:
-    """Найти документ и проверить права на его сделку."""
-    document = session.exec(
-        select(Document).where(Document.id == document_id)
-    ).first()
-    if document is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found",
-        )
+    """Изменить документ может только владелец сделки."""
+    document = _find_document(document_id, session)
     _get_owned_deal(document.deal_id, current_user, session)
     return document
-
-
-def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
-    """Найти сделку, принадлежащую текущему пользователю."""
-    deal = session.exec(
-        select(Deal).where(
-            Deal.id == deal_id,
-            Deal.owner_id == current_user.id,
-        )
-    ).first()
-    if deal is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
-        )
-    return deal
 
 
 @router.post(
@@ -70,12 +111,14 @@ def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
 )
 def upload_documents(
     deal_id: int,
+    tab: str = Query(..., description="Ключ раздела полей или 'other'"),
     files: list[UploadFile] = File(...),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> list[Document]:
-    """Загрузить файлы: сохранить, распознать и классифицировать."""
+    """Загрузить файлы в выбранный раздел: сохранить, распознать, извлечь поля."""
     deal = _get_owned_deal(deal_id, current_user, session)
+    tab_key = _resolve_upload_tab(tab)
 
     deal_dir = UPLOAD_DIR / str(deal_id)
     deal_dir.mkdir(parents=True, exist_ok=True)
@@ -102,14 +145,22 @@ def upload_documents(
         except Exception:
             logger.exception("Не удалось распознать файл %s", unique_name)
 
-        result = classifier.classify_document(ocr_text, DOCUMENT_TYPES)
+        result = classifier.classify_document(
+            ocr_text,
+            DOCUMENT_TYPES,
+            filename=original_name,
+            tab_key=tab_key,
+        )
         document = Document(
             deal_id=deal.id,
             doc_type=result["type"],
             filename=original_name,
             file_path=str(file_path),
+            tab_key=tab_key,
             ocr_text=ocr_text or None,
             confidence=result["confidence"],
+            doc_type_source=result.get("source", "ocr"),
+            doc_type_manual=False,
         )
         session.add(document)
         created.append(document)
@@ -117,6 +168,16 @@ def upload_documents(
     session.commit()
     for document in created:
         session.refresh(document)
+
+    # Документ дополняет только тот раздел, в который он загружен.
+    # Документы из «Другое» поля не изменяют.
+    if tab_key:
+        for document in created:
+            try:
+                deal_fields.merge_document(session, deal.id, document, tab_key)
+            except Exception:
+                logger.exception("Не удалось извлечь поля из документа %s", document.id)
+
     return created
 
 
@@ -127,7 +188,7 @@ def list_documents(
     session: Session = Depends(get_session),
 ) -> list[Document]:
     """Список документов сделки."""
-    deal = _get_owned_deal(deal_id, current_user, session)
+    deal = _get_deal_for_read(deal_id, current_user, session)
     documents = session.exec(
         select(Document)
         .where(Document.deal_id == deal.id)
@@ -142,16 +203,9 @@ def get_checklist(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> ChecklistRead:
-    """Проверить комплектность пакета документов сделки."""
-    deal = _get_owned_deal(deal_id, current_user, session)
-    documents = session.exec(
-        select(Document.doc_type).where(Document.deal_id == deal.id)
-    ).all()
-    found = {doc_type for doc_type in documents if doc_type}
-    return ChecklistRead(
-        present=[name for name in REQUIRED_DOCUMENTS if name in found],
-        missing=[name for name in REQUIRED_DOCUMENTS if name not in found],
-    )
+    """Проверить комплектность сделки по заполненным полям."""
+    _get_deal_for_read(deal_id, current_user, session)
+    return field_checklist.get_checklist(session, deal_id)
 
 
 @router.get("/documents/{document_id}/file")
@@ -161,7 +215,7 @@ def get_document_file(
     session: Session = Depends(get_session),
 ) -> FileResponse:
     """Отдать исходный файл документа на просмотр."""
-    document = _get_owned_document(document_id, current_user, session)
+    document = _get_read_document(document_id, current_user, session)
     file_path = Path(document.file_path).resolve()
     upload_root = UPLOAD_DIR.resolve()
 
@@ -182,7 +236,7 @@ def get_document_text(
     session: Session = Depends(get_session),
 ) -> DocumentTextRead:
     """Отдать распознанный текст документа."""
-    document = _get_owned_document(document_id, current_user, session)
+    document = _get_read_document(document_id, current_user, session)
     if not document.ocr_text:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -194,23 +248,21 @@ def get_document_text(
     )
 
 
+@router.get("/document-types", response_model=list[str])
+def list_document_types() -> list[str]:
+    """Список типов, доступных для ручной корректировки в интерфейсе."""
+    return DOCUMENT_TYPES
+
+
 @router.get("/document-states", response_model=dict[int, list[str]])
 def list_document_states(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> dict[int, list[str]]:
-    """Вернуть наличные типы документов по всем сделкам пользователя."""
-    deal_ids = session.exec(
-        select(Deal.id).where(Deal.owner_id == current_user.id)
-    ).all()
+    """Вернуть наличные типы документов по всем сделкам."""
     states: dict[int, list[str]] = {}
-    if not deal_ids:
-        return states
-
     rows = session.exec(
-        select(Document.deal_id, Document.doc_type).where(
-            col(Document.deal_id).in_(deal_ids)
-        )
+        select(Document.deal_id, Document.doc_type)
     ).all()
     for deal_id, doc_type in rows:
         if not doc_type:
@@ -228,31 +280,17 @@ def export_checklist(
     session: Session = Depends(get_session),
 ) -> Response:
     """Сформировать чек-лист сделки в CSV для выгрузки."""
-    _get_owned_deal(deal_id, current_user, session)
-    documents = session.exec(
-        select(Document).where(Document.deal_id == deal_id)
-    ).all()
+    _get_deal_for_read(deal_id, current_user, session)
 
     output = io.StringIO()
     # Разделитель точка с запятой и BOM нужны для корректного открытия в Excel.
     writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-    writer.writerow(["Имя файла", "Тип", "Статус", "Уверенность", "Дата загрузки"])
+    writer.writerow(["Раздел", "Статус", "Не хватает полей"])
 
-    for doc in documents:
+    for detail in field_checklist.checklist_details(session, deal_id):
         writer.writerow(
-            [
-                doc.filename,
-                doc.doc_type or "Не определен",
-                "загружен",
-                "" if doc.confidence is None else f"{doc.confidence:.2f}",
-                doc.uploaded_at.isoformat(),
-            ]
+            [detail["label"], detail["status"], detail["missing_fields"]]
         )
-
-    found_types = {doc.doc_type for doc in documents}
-    for name in REQUIRED_DOCUMENTS:
-        if name not in found_types:
-            writer.writerow(["", name, "отсутствует", "", ""])
 
     content = "\ufeff" + output.getvalue()
     return Response(
@@ -260,6 +298,30 @@ def export_checklist(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="checklist_{deal_id}.csv"'},
     )
+
+
+@router.patch("/documents/{document_id}/type", response_model=DocumentRead)
+def update_document_type(
+    document_id: int,
+    payload: DocumentTypeUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> Document:
+    """Вручную установить тип документа; автоматика его не перезапишет."""
+    document = _get_owned_document(document_id, current_user, session)
+    if payload.doc_type not in DOCUMENT_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Неизвестный тип документа",
+        )
+    document.doc_type = payload.doc_type
+    document.doc_type_source = "manual"
+    document.doc_type_manual = True
+    document.confidence = 1.0
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    return document
 
 
 @router.delete("/documents/{document_id}")

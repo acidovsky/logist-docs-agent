@@ -5,33 +5,68 @@ import { getErrorMessage } from '../api/client'
 import {
   createDeal,
   deleteDeal,
-  getDocumentStates,
   getDeals,
 } from '../api/deals'
+import {
+  getDealStatusClass,
+  getDealStatusLabel,
+  SECTION_TABS,
+} from '../api/types'
 
-// Типы документов, которые показываем в списке сделок.
-const DOCUMENT_BADGES = ['ТТН', 'CMR', 'Счёт', 'Акт']
+// Переключатель фильтра со встроенной подписью.
+function FilterToggle({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        className="sr-only"
+      />
+      <span
+        aria-hidden="true"
+        className={`relative h-5 w-9 rounded-full transition-colors ${
+          checked ? 'bg-blue-600' : 'bg-slate-300'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+            checked ? 'translate-x-4' : 'translate-x-0.5'
+          }`}
+        />
+      </span>
+      {label}
+    </label>
+  )
+}
 
 export default function Deals() {
   const queryClient = useQueryClient()
   const [showForm, setShowForm] = useState(false)
   const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
   const [formError, setFormError] = useState('')
+  // По умолчанию показываем только свои открытые сделки.
+  const [mineOnly, setMineOnly] = useState(true)
+  const [openOnly, setOpenOnly] = useState(true)
 
-  const dealsQuery = useQuery({ queryKey: ['deals'], queryFn: getDeals })
-  const statesQuery = useQuery({
-    queryKey: ['document-states'],
-    queryFn: getDocumentStates,
+  const dealsQuery = useQuery({
+    queryKey: ['deals', mineOnly, openOnly],
+    queryFn: () => getDeals({ mine: mineOnly, open: openOnly }),
   })
-
   const createMutation = useMutation({
     mutationFn: createDeal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['deals'] })
       setShowForm(false)
       setTitle('')
-      setDescription('')
       setFormError('')
     },
     onError: (error: unknown) => setFormError(getErrorMessage(error)),
@@ -41,13 +76,12 @@ export default function Deals() {
     mutationFn: deleteDeal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['deals'] })
-      queryClient.invalidateQueries({ queryKey: ['document-states'] })
     },
   })
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-    createMutation.mutate({ title, description })
+    createMutation.mutate({ title })
   }
 
   if (dealsQuery.isLoading) {
@@ -60,8 +94,22 @@ export default function Deals() {
 
   return (
     <section>
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold">Сделки</h1>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">Сделки</h1>
+          <div className="mt-3 flex flex-wrap items-center gap-5">
+            <FilterToggle
+              label="Мои"
+              checked={mineOnly}
+              onChange={setMineOnly}
+            />
+            <FilterToggle
+              label="Открытые"
+              checked={openOnly}
+              onChange={setOpenOnly}
+            />
+          </div>
+        </div>
         <button
           type="button"
           onClick={() => setShowForm(true)}
@@ -82,14 +130,6 @@ export default function Deals() {
               required
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              className="mt-1 w-full rounded border border-slate-300 px-3 py-2 outline-none focus:border-blue-500"
-            />
-          </label>
-          <label className="block">
-            <span className="text-sm font-medium text-slate-700">Описание</span>
-            <textarea
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
               className="mt-1 w-full rounded border border-slate-300 px-3 py-2 outline-none focus:border-blue-500"
             />
           </label>
@@ -115,48 +155,69 @@ export default function Deals() {
 
       <div className="mt-6 space-y-3">
         {dealsQuery.data?.length === 0 && (
-          <p className="text-slate-600">Сделок пока нет.</p>
+          <p className="text-slate-600">Сделок по выбранным фильтрам нет.</p>
         )}
         {dealsQuery.data?.map((deal) => (
           <article
             key={deal.id}
             className="flex flex-col rounded-lg border border-slate-200 bg-white p-4"
           >
-            <Link
-              to={`/deals/${deal.id}`}
-              className="font-medium text-blue-600 hover:underline"
-            >
-              {deal.title}
-            </Link>
-            {deal.description && (
-              <p className="mt-2 text-sm text-slate-600">{deal.description}</p>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                to={`/deals/${deal.id}`}
+                className="font-medium text-blue-600 hover:underline"
+              >
+                {deal.title}
+              </Link>
+              <span className={getDealStatusClass(deal.status)}>
+                {getDealStatusLabel(deal.status)}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              {deal.is_owner ? 'Ваша сделка' : `Создана: ${deal.owner_email || 'другим пользователем'}`}
+            </p>
             <div className="mt-3 flex flex-wrap gap-1.5">
-              {DOCUMENT_BADGES.map((name) => {
-                const present =
-                  statesQuery.data?.[String(deal.id)]?.includes(name) ?? false
+              {SECTION_TABS.map((tab) => {
+                const count = deal.tab_counts?.[tab.key] ?? 0
                 return (
                   <span
-                    key={name}
-                    title={present ? `${name} загружен` : `${name} отсутствует`}
+                    key={tab.key}
+                    title={`Записей в разделе «${tab.label}»: ${count}`}
                     className={
-                      present
+                      count > 0
                         ? 'rounded bg-green-100 px-1.5 py-0.5 text-xs font-medium text-green-800'
-                        : 'rounded bg-red-50 px-1.5 py-0.5 text-xs text-red-600 line-through'
+                        : 'rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500'
                     }
                   >
-                    {name}
+                    {tab.label} ({count})
                   </span>
                 )
               })}
+              {(() => {
+                const otherCount = deal.other_count ?? 0
+                return (
+                  <span
+                    title={`Документов с типом «Другое»: ${otherCount}`}
+                    className={
+                      otherCount > 0
+                        ? 'rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700'
+                        : 'rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500'
+                    }
+                  >
+                    Другое ({otherCount})
+                  </span>
+                )
+              })()}
             </div>
-            <button
-              type="button"
-              onClick={() => deleteMutation.mutate(deal.id)}
-              className="mt-3 self-end text-sm text-red-600 hover:underline"
-            >
-              Удалить
-            </button>
+            {deal.is_owner && (
+              <button
+                type="button"
+                onClick={() => deleteMutation.mutate(deal.id)}
+                className="mt-3 self-end text-sm text-red-600 hover:underline"
+              >
+                Удалить
+              </button>
+            )}
           </article>
         ))}
       </div>
