@@ -1,7 +1,9 @@
 """Роутер импорта контрагентов из Saby в сделки."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import Response
 from sqlmodel import Session
+from urllib.parse import quote
 
 from ..auth import get_current_user
 from ..database import get_session
@@ -9,7 +11,10 @@ from ..models import Deal, User
 from ..schemas import (
     DealFieldsRead,
     SabyCounterpartyRead,
+    SabyDocumentDetailRead,
+    SabyDocumentItemRead,
     SabyImportRequest,
+    SabyTypeRead,
 )
 from ..services import deal_fields, saby_import
 
@@ -86,3 +91,74 @@ def import_counterparties(
 
     record = deal_fields.get_or_create(session, deal_id)
     return deal_fields.build_response(deal_id, record.rows)
+
+
+@router.get("/api/saby/types", response_model=list[SabyTypeRead])
+def get_document_types(
+    date_from: str | None = None,
+    date_to: str | None = None,
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+) -> list[dict]:
+    """Типы документов Saby, доступные приложению, с количеством документов."""
+    _check_credentials()
+    try:
+        return saby_import.list_document_types(date_from, date_to, refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except SabyError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.get("/api/saby/documents", response_model=list[SabyDocumentItemRead])
+def get_documents(
+    type: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+) -> list[dict]:
+    """Документы Saby за период: все типы или один выбранный."""
+    _check_credentials()
+    try:
+        return saby_import.list_documents(date_from, date_to, type, refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except SabyError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.get("/api/saby/documents/detail", response_model=SabyDocumentDetailRead)
+def get_document_detail(
+    document_id: str,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Карточка документа Saby с реквизитами и ссылками на файлы."""
+    _check_credentials()
+    try:
+        return saby_import.get_document_detail(document_id)
+    except SabyError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+@router.get("/api/saby/documents/file")
+def get_document_file(
+    document_id: str,
+    kind: str = "pdf",
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """Скачать PDF или XML-архив документа Saby (проксирует с токеном)."""
+    _check_credentials()
+    if kind not in ("pdf", "archive"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="kind: pdf или archive")
+    try:
+        data, filename, media_type = saby_import.download_document_file(document_id, kind)
+    except SabyError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    # Имя файла может содержать кириллицу — передаём его по RFC 5987.
+    disposition = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition},
+    )

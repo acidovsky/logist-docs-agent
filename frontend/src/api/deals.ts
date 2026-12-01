@@ -7,6 +7,9 @@ import type {
   DocumentItem,
   DocumentText,
   SabyCounterparty,
+  SabyDocumentDetail,
+  SabyDocumentItem,
+  SabyTypeSummary,
 } from './types'
 
 // Поля для создания сделки.
@@ -217,4 +220,42 @@ export async function importSabyCounterparties(
     input,
   )
   return response.data
+}
+
+// Типы документов Saby, доступные приложению.
+export async function getSabyTypes(params: SabyQuery = {}): Promise<SabyTypeSummary[]> {
+  const response = await client.get<SabyTypeSummary[]>('/saby/types', { params })
+  return response.data
+}
+
+// Документы Saby за период: все типы или один выбранный.
+export async function getSabyDocuments(
+  params: SabyQuery & { type?: string } = {},
+): Promise<SabyDocumentItem[]> {
+  const response = await client.get<SabyDocumentItem[]>('/saby/documents', { params })
+  return response.data
+}
+
+// Карточка документа Saby с реквизитами и ссылками на файлы.
+export async function getSabyDocumentDetail(
+  documentId: string,
+): Promise<SabyDocumentDetail> {
+  const response = await client.get<SabyDocumentDetail>('/saby/documents/detail', {
+    params: { document_id: documentId },
+  })
+  return response.data
+}
+
+// Открыть PDF или XML-архив документа Saby через backend-прокси.
+export async function openSabyDocumentFile(
+  documentId: string,
+  kind: 'pdf' | 'archive',
+): Promise<void> {
+  const response = await client.get<Blob>('/saby/documents/file', {
+    params: { document_id: documentId, kind },
+    responseType: 'blob',
+  })
+  const objectUrl = URL.createObjectURL(response.data)
+  window.open(objectUrl, '_blank', 'noopener,noreferrer')
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
 }

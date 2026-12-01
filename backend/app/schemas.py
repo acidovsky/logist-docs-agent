@@ -209,3 +209,42 @@ class SabyImportRequest(BaseModel):
     date_from: Optional[str] = None
     date_to: Optional[str] = None
     refresh: bool = False
+
+
+class SabyTypeRead(BaseModel):
+    """Тип документа Saby, доступный приложению."""
+
+    code: str
+    name: str
+    documents_count: int
+
+
+class SabyDocumentItemRead(BaseModel):
+    """Строка списка документов Saby (по всем доступным типам)."""
+
+    id: str
+    type: str
+    type_name: str
+    number: str
+    date: str
+    state: str
+    name: str
+    party_name: str = ""
+    party_inn: str = ""
+
+
+class SabyDocumentDetailRead(BaseModel):
+    """Карточка документа Saby с реквизитами и ссылками на файлы."""
+
+    id: str
+    type: str
+    type_name: str
+    number: str
+    date: str
+    state: str
+    name: str
+    pdf_url: str = ""
+    archive_url: str = ""
+    party_name: str = ""
+    party_inn: str = ""
+    raw: dict

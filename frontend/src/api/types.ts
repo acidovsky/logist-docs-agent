@@ -194,3 +194,39 @@ export interface SabyCounterparty {
   last_document_date: string
   documents: SabyDocument[]
 }
+
+// Тип документа Saby, доступный приложению.
+export interface SabyTypeSummary {
+  code: string
+  name: string
+  documents_count: number
+}
+
+// Строка списка документов Saby.
+export interface SabyDocumentItem {
+  id: string
+  type: string
+  type_name: string
+  number: string
+  date: string
+  state: string
+  name: string
+  party_name: string
+  party_inn: string
+}
+
+// Карточка документа Saby с реквизитами и ссылками на файлы.
+export interface SabyDocumentDetail {
+  id: string
+  type: string
+  type_name: string
+  number: string
+  date: string
+  state: string
+  name: string
+  pdf_url: string
+  archive_url: string
+  party_name: string
+  party_inn: string
+  raw: Record<string, unknown>
+}

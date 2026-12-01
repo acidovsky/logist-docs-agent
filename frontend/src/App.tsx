@@ -5,6 +5,7 @@ import Login from './pages/Login'
 import Register from './pages/Register'
 import Deals from './pages/Deals'
 import DealDetail from './pages/DealDetail'
+import SabyDocuments from './pages/SabyDocuments'
 
 // Верхняя панель с навигацией и выходом из аккаунта.
 function Navigation() {
@@ -23,13 +24,21 @@ function Navigation() {
           Logist Docs Agent
         </Link>
         {authenticated ? (
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="ml-auto text-sm text-slate-600 hover:text-slate-900"
-          >
-            Выйти
-          </button>
+          <>
+            <Link to="/deals" className="text-sm text-slate-600 hover:text-slate-900">
+              Сделки
+            </Link>
+            <Link to="/saby" className="text-sm text-slate-600 hover:text-slate-900">
+              Документы Saby
+            </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="ml-auto text-sm text-slate-600 hover:text-slate-900"
+            >
+              Выйти
+            </button>
+          </>
         ) : (
           <>
             <Link
@@ -62,6 +71,7 @@ function App() {
             <Route element={<ProtectedRoute />}>
               <Route path="/deals" element={<Deals />} />
               <Route path="/deals/:dealId" element={<DealDetail />} />
+              <Route path="/saby" element={<SabyDocuments />} />
             </Route>
           </Routes>
         </main>
