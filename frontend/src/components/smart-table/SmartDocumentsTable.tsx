@@ -50,6 +50,7 @@ function createColumns(
             onSelect(info.row.original.id)
             onOpen(info.row.original.id)
           }}
+          onDoubleClick={(event) => event.stopPropagation()}
         >
           {info.getValue() || '—'}
         </button>
@@ -101,6 +102,7 @@ function createColumns(
             onSelect(info.row.original.id)
             onOpen(info.row.original.id)
           }}
+          onDoubleClick={(event) => event.stopPropagation()}
         >
           Открыть
         </button>
@@ -219,10 +221,8 @@ export function SmartDocumentsTable({
                   <tr
                     key={row.id}
                     className={isSelected ? 'st-row-selected' : undefined}
-                    onClick={() => {
-                      if (isSelected) onOpen(row.original.id)
-                      else onSelect(row.original.id)
-                    }}
+                    onClick={() => onSelect(row.original.id)}
+                    onDoubleClick={() => onOpen(row.original.id)}
                   >
                     {row.getVisibleCells().map((cell) => (
                       <td
@@ -242,7 +242,7 @@ export function SmartDocumentsTable({
       )}
 
       <p className="st-hint">
-        Нажмите на строку, чтобы выбрать, и ещё раз — чтобы открыть карточку.
+        Один клик выделяет строку, двойной клик открывает карточку документа.
       </p>
     </section>
   )

@@ -6,6 +6,7 @@ import Register from './pages/Register'
 import Deals from './pages/Deals'
 import DealDetail from './pages/DealDetail'
 import SabyDocuments from './pages/SabyDocuments'
+import SabyDocumentPage from './pages/SabyDocumentPage'
 import SabyStructure from './pages/SabyStructure'
 
 // Пункт верхнего меню с подсветкой активного раздела.
@@ -86,6 +87,7 @@ function App() {
               <Route path="/deals" element={<Deals />} />
               <Route path="/deals/:dealId" element={<DealDetail />} />
               <Route path="/saby" element={<SabyDocuments />} />
+              <Route path="/saby/documents/:documentId" element={<SabyDocumentPage />} />
               <Route path="/saby/structure" element={<SabyStructure />} />
             </Route>
           </Routes>
