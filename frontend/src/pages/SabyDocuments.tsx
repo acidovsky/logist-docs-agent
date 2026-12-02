@@ -8,11 +8,18 @@ import {
   openSabyDocumentFile,
 } from '../api/deals'
 import type { SabyDocumentDetail, SabyTypeSummary } from '../api/types'
+import { SmartDocumentsTable } from '../components/smart-table/SmartDocumentsTable'
+import {
+  createEmptySabyFilters,
+  type SabyTableFilters,
+} from '../components/smart-table/tableFilters'
 
 // Страница просмотра документов Saby, доступных компании.
 export default function SabyDocuments() {
   const [selectedType, setSelectedType] = useState<string>('')
   const [detailId, setDetailId] = useState<string>('')
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null)
+  const [filters, setFilters] = useState<SabyTableFilters>(() => createEmptySabyFilters())
 
   const typesQuery = useQuery({
     queryKey: ['saby-types'],
@@ -67,6 +74,7 @@ export default function SabyDocuments() {
               onClick={() => {
                 setSelectedType('')
                 setDetailId('')
+                setSelectedRowId(null)
               }}
             />
             {typesQuery.data.map((item: SabyTypeSummary) => (
@@ -78,62 +86,26 @@ export default function SabyDocuments() {
                 onClick={() => {
                   setSelectedType(item.code)
                   setDetailId('')
+                  setSelectedRowId(null)
                 }}
               />
             ))}
           </div>
 
-          {documentsQuery.isLoading && (
-            <p className="mt-6 text-slate-600">Загрузка документов…</p>
-          )}
           {documentsQuery.isError && (
             <p className="mt-6 text-red-600">{getErrorMessage(documentsQuery.error)}</p>
           )}
 
           {documentsQuery.isSuccess && (
-            <div className="mt-6 overflow-hidden rounded-lg border border-slate-200 bg-white">
-              {documentsQuery.data.length === 0 ? (
-                <p className="p-6 text-slate-600">Документов за период нет.</p>
-              ) : (
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                    <tr>
-                      <th className="px-4 py-2">Тип</th>
-                      <th className="px-4 py-2">№</th>
-                      <th className="px-4 py-2">Дата</th>
-                      <th className="px-4 py-2">Состояние</th>
-                      <th className="px-4 py-2">Контрагент</th>
-                      <th className="px-4 py-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {documentsQuery.data.map((doc) => (
-                      <tr key={doc.id} className="border-t border-slate-100">
-                        <td className="px-4 py-2 text-slate-600">{doc.type_name}</td>
-                        <td className="px-4 py-2 font-medium">{doc.number || '—'}</td>
-                        <td className="px-4 py-2">{doc.date || '—'}</td>
-                        <td className="px-4 py-2">{doc.state || '—'}</td>
-                        <td className="px-4 py-2">
-                          {doc.party_name || '—'}
-                          {doc.party_inn ? ` (ИНН ${doc.party_inn})` : ''}
-                        </td>
-                        <td className="px-4 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetailId(detailId === doc.id ? '' : doc.id)
-                            }
-                            className="text-blue-600 hover:underline"
-                          >
-                            {detailId === doc.id ? 'Скрыть' : 'Открыть'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+            <SmartDocumentsTable
+              documents={documentsQuery.data}
+              loading={documentsQuery.isLoading}
+              filters={filters}
+              onFiltersChange={setFilters}
+              selectedId={selectedRowId}
+              onSelect={setSelectedRowId}
+              onOpen={(id) => setDetailId(id)}
+            />
           )}
         </div>
       )}
