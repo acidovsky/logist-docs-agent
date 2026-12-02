@@ -45,6 +45,8 @@ export interface Deal {
   other_count: number
   // Число записей со значениями в каждом разделе полей.
   tab_counts: Record<string, number>
+  // Названия документов по разделам. Ключ 'other' — документы без раздела.
+  documents: Record<string, string[]>
   created_at: string
   updated_at: string
 }

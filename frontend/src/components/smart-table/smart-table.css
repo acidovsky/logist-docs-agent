@@ -423,23 +423,23 @@
 
 .st-table th[data-column='title'],
 .st-table td[data-column='title'] {
-  width: 300px;
-  max-width: 300px;
+  width: 200px;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .st-table th[data-column='status'],
 .st-table td[data-column='status'] {
-  width: 130px;
-  max-width: 130px;
+  width: 100px;
+  max-width: 100px;
   white-space: normal;
 }
 
 .st-table th[data-column='owner_email'],
 .st-table td[data-column='owner_email'] {
-  width: 220px;
-  max-width: 220px;
+  width: 140px;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -448,22 +448,23 @@
 .st-table td[data-column='created_at'],
 .st-table th[data-column='updated_at'],
 .st-table td[data-column='updated_at'] {
-  width: 150px;
-  max-width: 150px;
+  width: 130px;
+  max-width: 130px;
   white-space: nowrap;
-}
-
-.st-table th[data-column='sections'],
-.st-table td[data-column='sections'] {
-  width: 270px;
-  max-width: 270px;
-  white-space: normal;
 }
 
 .st-table th[data-column='actions'],
 .st-table td[data-column='actions'] {
-  width: 170px;
-  max-width: 170px;
+  width: 160px;
+  max-width: 160px;
+}
+
+.st-table th[data-column='documents'],
+.st-table td[data-column='documents'] {
+  width: 320px;
+  max-width: 320px;
+  white-space: normal;
+  vertical-align: top;
 }
 
 .st-deal-title {
@@ -493,34 +494,82 @@
   white-space: nowrap;
 }
 
-.st-deal-sections {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
-.st-deal-badge {
-  border-radius: 999px;
-  background: #dcfce7;
-  padding: 0.08rem 0.4rem;
-  color: #166534;
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-
-.st-deal-badge--muted {
-  background: #eef2f7;
-  color: #475569;
-}
-
-.st-deal-badge--danger {
-  background: #fee2e2;
-  color: #b91c1c;
-}
+/* ——— Колонка «Документы»: названия файлов по разделам ——— */
 
 .st-deal-muted {
+  color: #94a3b8;
+}
+
+.st-deal-docs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.st-deal-docs__group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.st-deal-docs__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #1e293b;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-deal-docs__label:hover,
+.st-deal-docs__label:focus-visible {
+  color: #1d4ed8;
+}
+
+.st-deal-docs__label:focus-visible {
+  outline: none;
+  text-decoration: underline;
+}
+
+.st-deal-docs__dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+}
+
+.st-deal-docs__group--other .st-deal-docs__dot {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
+}
+
+.st-deal-docs__list {
+  margin: 0;
+  padding-left: 0.85rem;
+  list-style: none;
+}
+
+.st-deal-docs__item {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+
+.st-deal-docs__empty {
+  font-size: 0.72rem;
   color: #94a3b8;
 }
 
@@ -746,8 +795,8 @@
   .st-table td[data-column='created_at'],
   .st-table th[data-column='updated_at'],
   .st-table td[data-column='updated_at'],
-  .st-table th[data-column='sections'],
-  .st-table td[data-column='sections'],
+  .st-table th[data-column='documents'],
+  .st-table td[data-column='documents'],
   .st-table th[data-column='actions'],
   .st-table td[data-column='actions'] {
     width: auto;
@@ -766,8 +815,12 @@
     white-space: normal;
   }
 
-  .st-deal-sections {
-    justify-content: flex-end;
+  .st-table td[data-column='documents'] {
+    display: block;
+  }
+
+  .st-table td[data-column='documents']::before {
+    content: none;
   }
 
   .st-deal-actions {

@@ -30,44 +30,111 @@ interface SmartDealsTableProps {
   filters: DealTableFilters
   onFiltersChange: (next: DealTableFilters) => void
   onOpen: (id: number) => void
+  onOpenTab: (id: number, tab: string) => void
   onDelete: (id: number) => void
 }
 
 const columnHelper = createColumnHelper<Deal>()
 
-// Компактный список заполненных разделов сделки.
-function DealSections({ deal }: { deal: Deal }) {
-  const filled = SECTION_TABS.filter((tab) => (deal.tab_counts?.[tab.key] ?? 0) > 0)
-  const otherCount = deal.other_count ?? 0
+const OTHER_TAB_KEY = 'other'
 
-  if (filled.length === 0 && otherCount === 0) {
+// Колонка «Документы»: названия файлов по разделам в раскрытом виде.
+// Заполненные разделы идут с именами документов, пустые сводятся в одну
+// приглушённую строку, а «Другое» — отдельным блоком с именами файлов.
+function DealDocumentsCell({
+  deal,
+  onOpenTab,
+}: {
+  deal: Deal
+  onOpenTab: (tab: string) => void
+}) {
+  const documents = deal.documents ?? {}
+  const filled: { key: string; label: string; names: string[] }[] = []
+  const empty: string[] = []
+
+  for (const tab of SECTION_TABS) {
+    const names = documents[tab.key] ?? []
+    const hasValues = (deal.tab_counts?.[tab.key] ?? 0) > 0
+    if (names.length > 0 || hasValues) {
+      filled.push({ key: tab.key, label: tab.label, names })
+    } else {
+      empty.push(tab.label)
+    }
+  }
+  const otherNames = documents[OTHER_TAB_KEY] ?? []
+
+  if (filled.length === 0 && empty.length === 0 && otherNames.length === 0) {
     return <span className="st-deal-muted">—</span>
   }
 
-  const visible = filled.slice(0, 3)
-  const rest = filled.length - visible.length
-  const tooltip = filled
-    .map((tab) => `${tab.label}: ${deal.tab_counts[tab.key]}`)
-    .join('; ')
-
   return (
-    <span className="st-deal-sections" title={tooltip || undefined}>
-      {visible.map((tab) => (
-        <span key={tab.key} className="st-deal-badge">
-          {tab.label}
-        </span>
+    <div className="st-deal-docs">
+      {filled.map((section) => (
+        <div key={section.key} className="st-deal-docs__group">
+          <button
+            type="button"
+            className="st-deal-docs__label"
+            title={`Открыть сделку на вкладке «${section.label}»`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onOpenTab(section.key)
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            <span className="st-deal-docs__dot" aria-hidden="true" />
+            {section.label}
+            {section.names.length > 0 && ` (${section.names.length})`}
+          </button>
+          {section.names.length > 0 && (
+            <ul className="st-deal-docs__list">
+              {section.names.map((name, index) => (
+                <li key={index} className="st-deal-docs__item" title={name}>
+                  {name}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       ))}
-      {rest > 0 && <span className="st-deal-badge st-deal-badge--muted">+{rest}</span>}
-      {otherCount > 0 && (
-        <span className="st-deal-badge st-deal-badge--danger">Другое {otherCount}</span>
+
+      {otherNames.length > 0 && (
+        <div className="st-deal-docs__group st-deal-docs__group--other">
+          <button
+            type="button"
+            className="st-deal-docs__label"
+            title="Открыть сделку на вкладке «Другое»"
+            onClick={(event) => {
+              event.stopPropagation()
+              onOpenTab(OTHER_TAB_KEY)
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            <span className="st-deal-docs__dot" aria-hidden="true" />
+            Другое ({otherNames.length})
+          </button>
+          <ul className="st-deal-docs__list">
+            {otherNames.map((name, index) => (
+              <li key={index} className="st-deal-docs__item" title={name}>
+                {name}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
-    </span>
+
+      {empty.length > 0 && (
+        <div className="st-deal-docs__empty">
+          Не заполнено: {empty.join(', ')}
+        </div>
+      )}
+    </div>
   )
 }
 
 // Колонки смарт-таблицы сделок.
 function createColumns(
   onOpen: (id: number) => void,
+  onOpenTab: (id: number, tab: string) => void,
   onDelete: (id: number) => void,
 ): ColumnDef<Deal, unknown>[] {
   return [
@@ -122,9 +189,14 @@ function createColumns(
       cell: (info) => formatUploadedAt(info.getValue()),
     }),
     columnHelper.display({
-      id: 'sections',
-      header: 'Разделы',
-      cell: (info) => <DealSections deal={info.row.original} />,
+      id: 'documents',
+      header: 'Документы',
+      cell: (info) => (
+        <DealDocumentsCell
+          deal={info.row.original}
+          onOpenTab={(tab) => onOpenTab(info.row.original.id, tab)}
+        />
+      ),
     }),
     columnHelper.display({
       id: 'actions',
@@ -172,6 +244,7 @@ export function SmartDealsTable({
   filters,
   onFiltersChange,
   onOpen,
+  onOpenTab,
   onDelete,
 }: SmartDealsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'created_at', desc: true }])
@@ -181,7 +254,10 @@ export function SmartDealsTable({
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<number | null>(null)
 
-  const columns = useMemo(() => createColumns(onOpen, onDelete), [onOpen, onDelete])
+  const columns = useMemo(
+    () => createColumns(onOpen, onOpenTab, onDelete),
+    [onOpen, onOpenTab, onDelete],
+  )
   const filteredDeals = useMemo(
     () => applyDealFilters(deals, filters),
     [deals, filters],
@@ -292,7 +368,8 @@ export function SmartDealsTable({
       )}
 
       <p className="st-hint">
-        Один клик выделяет строку, двойной клик открывает сделку.
+        Один клик выделяет строку, двойной клик открывает сделку. Название
+        раздела в колонке «Документы» открывает сделку сразу на нужной вкладке.
       </p>
     </section>
   )

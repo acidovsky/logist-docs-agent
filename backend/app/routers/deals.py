@@ -7,6 +7,7 @@ from sqlmodel import Session, func, select
 
 from ..auth import get_current_user
 from ..database import get_session
+from ..field_schema import OTHER_TAB_KEY
 from ..models import Deal, DealFields, Document, User, utcnow
 from ..schemas import DealCreate, DealRead, DealUpdate
 from ..services import deal_fields, field_checklist
@@ -61,6 +62,24 @@ def _other_document_count(deal_id: int, session: Session) -> int:
     ).one()
 
 
+def _documents_by_tab(deal_id: int, session: Session) -> dict[str, list[str]]:
+    """Сгруппировать названия документов сделки по разделам.
+
+    Ключ OTHER_TAB_KEY («other») собирает документы без привязки к разделу —
+    так называемое «Другое». Остальные ключи совпадают с разделами полей.
+    """
+    grouped: dict[str, list[str]] = {}
+    documents = session.exec(
+        select(Document)
+        .where(Document.deal_id == deal_id)
+        .order_by(Document.uploaded_at)
+    ).all()
+    for document in documents:
+        key = document.tab_key or OTHER_TAB_KEY
+        grouped.setdefault(key, []).append(document.filename)
+    return grouped
+
+
 def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
     """Добавить в ответ данные о владельце и правах текущего пользователя."""
     owner = session.get(User, deal.owner_id)
@@ -74,6 +93,7 @@ def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
         checklist=field_checklist.get_checklist(session, deal.id),
         other_count=_other_document_count(deal.id, session),
         tab_counts=deal_fields.get_tab_counts(session, deal.id),
+        documents=_documents_by_tab(deal.id, session),
         created_at=deal.created_at,
         updated_at=deal.updated_at,
     )

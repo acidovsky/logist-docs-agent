@@ -69,6 +69,8 @@ class DealRead(DealBase):
     other_count: int = 0
     # Число записей со значениями по каждому разделу полей сделки.
     tab_counts: dict[str, int] = {}
+    # Названия документов по разделам. Ключ 'other' — документы без раздела.
+    documents: dict[str, list[str]] = {}
     created_at: datetime
     updated_at: datetime
 

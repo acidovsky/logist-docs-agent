@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
 import {
@@ -102,7 +103,9 @@ export default function DealFieldsPanel({
     queryKey: ['deal-fields', dealId],
     queryFn: () => getDealFields(dealId),
   })
-  const [activeTab, setActiveTab] = useState<string | null>(null)
+  // Вкладка хранится в адресе, чтобы из списка сделок можно было открыть нужный раздел.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedTab = searchParams.get('tab')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
 
@@ -180,7 +183,7 @@ export default function DealFieldsPanel({
       'application/pdf': ['.pdf'],
     },
     onDrop: (files: File[]) => {
-      const tab = activeTab ?? fieldsQuery.data?.tabs[0]?.key ?? OTHER_TAB_KEY
+      const tab = requestedTab ?? fieldsQuery.data?.tabs[0]?.key ?? OTHER_TAB_KEY
       if (files.length > 0 && !readOnly) {
         uploadMutation.mutate({ tab, files })
       }
@@ -207,8 +210,15 @@ export default function DealFieldsPanel({
     ...(fieldsQuery.data?.tabs ?? []),
     { key: OTHER_TAB_KEY, label: OTHER_TAB_LABEL, rows: [] },
   ]
-  const currentTab = tabs.find((tab) => tab.key === activeTab) ?? tabs[0]
+  const currentTab = tabs.find((tab) => tab.key === requestedTab) ?? tabs[0]
   if (!currentTab) return null
+
+  // Переключение вкладки обновляет адрес, не добавляя запись в историю.
+  function selectTab(key: string): void {
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', key)
+    setSearchParams(next, { replace: true })
+  }
 
   const currentDocuments = documents.filter((document) =>
     currentTab.key === OTHER_TAB_KEY
@@ -281,7 +291,7 @@ export default function DealFieldsPanel({
               type="button"
               role="tab"
               aria-selected={selected}
-              onClick={() => setActiveTab(tab.key)}
+              onClick={() => selectTab(tab.key)}
               title={
                 isOther
                   ? `Документов без раздела: ${count}`

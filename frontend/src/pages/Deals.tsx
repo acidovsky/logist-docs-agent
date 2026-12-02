@@ -116,6 +116,9 @@ export default function Deals() {
           filters={filters}
           onFiltersChange={setFilters}
           onOpen={(id) => navigate(`/deals/${id}`)}
+          onOpenTab={(id, tab) =>
+            navigate(`/deals/${id}?tab=${encodeURIComponent(tab)}`)
+          }
           onDelete={(id) => deleteMutation.mutate(id)}
         />
       )}
