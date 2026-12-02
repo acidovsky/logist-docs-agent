@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
 import DealFieldsPanel from '../components/DealFieldsPanel'
@@ -13,6 +13,7 @@ import {
   type DocumentItem,
 } from '../api/types'
 import {
+  deleteDeal,
   deleteDocument,
   downloadChecklistCsv,
   getChecklist,
@@ -29,6 +30,7 @@ export default function DealDetail() {
   const id = Number(dealId)
   const enabled = Number.isFinite(id) && id > 0
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [statusError, setStatusError] = useState('')
   // Распознанный текст, открытый в окне просмотра, и ошибка просмотра файла.
   const [ocrText, setOcrText] = useState<{ documentId: number; text: string } | null>(
@@ -128,6 +130,23 @@ export default function DealDetail() {
     onError: (error: unknown) => setStatusError(getErrorMessage(error)),
   })
 
+  // Удаление сделки доступно из карточки: у списка больше нет кнопки «Удалить».
+  const deleteDealMutation = useMutation({
+    mutationFn: () => deleteDeal(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['deals'] })
+      navigate('/deals')
+    },
+    onError: (error: unknown) => setStatusError(getErrorMessage(error)),
+  })
+
+  function handleDeleteDeal(): void {
+    if (!window.confirm('Удалить сделку и все её документы? Действие необратимо.')) {
+      return
+    }
+    deleteDealMutation.mutate()
+  }
+
   // Отметить комплектной можно только при заполнении всех ключевых полей.
   const missingSections = checklistQuery.data?.missing ?? []
   const canComplete = checklistQuery.data != null && missingSections.length === 0
@@ -190,6 +209,18 @@ export default function DealDetail() {
         )}
         {statusError && (
           <p className="mt-1 text-sm text-red-600">{statusError}</p>
+        )}
+        {isOwner && (
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              onClick={handleDeleteDeal}
+              disabled={deleteDealMutation.isPending}
+              className="rounded border border-red-200 px-3 py-1 text-sm text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {deleteDealMutation.isPending ? 'Удаляем…' : 'Удалить сделку'}
+            </button>
+          </div>
         )}
         {!isOwner && (
           <p className="mt-3 text-sm text-slate-500">

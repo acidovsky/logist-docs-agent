@@ -461,8 +461,24 @@
 
 .st-table th[data-column='documents'],
 .st-table td[data-column='documents'] {
-  width: 320px;
-  max-width: 320px;
+  width: 200px;
+  max-width: 200px;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.st-table th[data-column='unresolved'],
+.st-table td[data-column='unresolved'] {
+  width: 280px;
+  max-width: 280px;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.st-table th[data-column='empty'],
+.st-table td[data-column='empty'] {
+  width: 200px;
+  max-width: 200px;
   white-space: normal;
   vertical-align: top;
 }
@@ -494,7 +510,7 @@
   white-space: nowrap;
 }
 
-/* ——— Колонка «Документы»: названия файлов по разделам ——— */
+/* ——— Колонки «Документы» / «Не разобрано» / «Нет документов» ——— */
 
 .st-deal-muted {
   color: #94a3b8;
@@ -504,13 +520,6 @@
   display: flex;
   flex-direction: column;
   gap: 0.32rem;
-  min-width: 0;
-}
-
-.st-deal-docs__group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.12rem;
   min-width: 0;
 }
 
@@ -550,11 +559,6 @@
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
 
-.st-deal-docs__group--other .st-deal-docs__dot {
-  background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
-}
-
 .st-deal-docs__list {
   margin: 0;
   padding-left: 0.85rem;
@@ -568,29 +572,16 @@
   overflow-wrap: anywhere;
 }
 
-.st-deal-docs__empty {
+.st-deal-empty-list {
+  margin: 0;
+  padding-left: 0.85rem;
+  list-style: none;
+}
+
+.st-deal-empty-item {
   font-size: 0.72rem;
+  line-height: 1.4;
   color: #94a3b8;
-}
-
-.st-deal-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-
-.st-delete-button {
-  padding: 0.2rem 0.5rem;
-  font-size: 0.8rem;
-  color: #b91c1c;
-  background: #fff;
-  border: 1px solid #fecaca;
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.st-delete-button:hover {
-  background: #fef2f2;
 }
 
 .st-number-link {
@@ -797,6 +788,10 @@
   .st-table td[data-column='updated_at'],
   .st-table th[data-column='documents'],
   .st-table td[data-column='documents'],
+  .st-table th[data-column='unresolved'],
+  .st-table td[data-column='unresolved'],
+  .st-table th[data-column='empty'],
+  .st-table td[data-column='empty'],
   .st-table th[data-column='actions'],
   .st-table td[data-column='actions'] {
     width: auto;
@@ -815,16 +810,16 @@
     white-space: normal;
   }
 
-  .st-table td[data-column='documents'] {
+  .st-table td[data-column='documents'],
+  .st-table td[data-column='unresolved'],
+  .st-table td[data-column='empty'] {
     display: block;
   }
 
-  .st-table td[data-column='documents']::before {
+  .st-table td[data-column='documents']::before,
+  .st-table td[data-column='unresolved']::before,
+  .st-table td[data-column='empty']::before {
     content: none;
-  }
-
-  .st-deal-actions {
-    justify-content: flex-end;
   }
 
   .st-hint {

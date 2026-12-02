@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
-import { createDeal, deleteDeal, getDeals } from '../api/deals'
+import { createDeal, getDeals } from '../api/deals'
 import { SmartDealsTable } from '../components/smart-table/SmartDealsTable'
 import {
   createDefaultDealFilters,
@@ -33,13 +33,6 @@ export default function Deals() {
       setFormError('')
     },
     onError: (error: unknown) => setFormError(getErrorMessage(error)),
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: deleteDeal,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['deals'] })
-    },
   })
 
   function handleSubmit(event: FormEvent<HTMLFormElement>): void {
@@ -103,12 +96,6 @@ export default function Deals() {
         <p className="mt-6 text-red-600">{getErrorMessage(dealsQuery.error)}</p>
       )}
 
-      {deleteMutation.isError && (
-        <p className="mt-3 text-sm text-red-600">
-          {getErrorMessage(deleteMutation.error)}
-        </p>
-      )}
-
       {!dealsQuery.isError && (
         <SmartDealsTable
           deals={dealsQuery.data ?? []}
@@ -119,7 +106,6 @@ export default function Deals() {
           onOpenTab={(id, tab) =>
             navigate(`/deals/${id}?tab=${encodeURIComponent(tab)}`)
           }
-          onDelete={(id) => deleteMutation.mutate(id)}
         />
       )}
     </section>
