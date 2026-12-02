@@ -140,6 +140,7 @@ export function SmartDocumentsTable({
 }: SmartDocumentsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'date', desc: true }])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
+    number: false,
     party_inn: false,
     type_name: false,
     actions: false,
