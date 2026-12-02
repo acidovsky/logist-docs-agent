@@ -398,6 +398,88 @@ function DataFields({ data }: { data: JsonRecord }) {
   )
 }
 
+// Проверяем, что строка является http-ссылкой.
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//.test(value)
+}
+
+// Копируем текст в буфер обмена. Сначала пробуем Clipboard API,
+// затем запасной способ через скрытое поле.
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Переходим к запасному способу.
+  }
+
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(area)
+    return copied
+  } catch {
+    return false
+  }
+}
+
+// Ссылка в карточке: вместо длинного адреса показываем кнопки
+// «Открыть» (в новом окне) и «Копировать URL» (в буфер обмена).
+function LinkValue({ url }: { url: string }) {
+  const [status, setStatus] = useState<'idle' | 'copied' | 'error'>('idle')
+  const resetTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current)
+    }
+  }, [])
+
+  async function handleCopy(): Promise<void> {
+    const copied = await copyToClipboard(url)
+    setStatus(copied ? 'copied' : 'error')
+    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current)
+    resetTimer.current = window.setTimeout(() => setStatus('idle'), 2000)
+  }
+
+  const copyLabel =
+    status === 'copied'
+      ? 'Скопировано'
+      : status === 'error'
+        ? 'Не скопировано'
+        : 'Копировать URL'
+
+  return (
+    <span className="sd-link-actions">
+      <a
+        className="sd-link-button"
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        title="Открыть ссылку в новом окне"
+      >
+        Открыть
+      </a>
+      <button
+        type="button"
+        className="sd-link-button"
+        onClick={handleCopy}
+        title={url}
+      >
+        {copyLabel}
+      </button>
+    </span>
+  )
+}
+
 // Значение поля: строка, объект или список раскрывающихся записей.
 function ValueView({
   value,
@@ -411,7 +493,17 @@ function ValueView({
   if (Array.isArray(value)) {
     if (value.length === 0) return <span className="sd-empty">—</span>
     if (value.every((item) => !isRecord(item) && !Array.isArray(item))) {
-      return <span className="sd-value">{value.map(valueToText).filter(Boolean).join(', ')}</span>
+      const texts = value.map(valueToText).filter(Boolean)
+      if (texts.length > 0 && texts.every(isHttpUrl)) {
+        return (
+          <span className="sd-link-list">
+            {texts.map((text) => (
+              <LinkValue key={text} url={text} />
+            ))}
+          </span>
+        )
+      }
+      return <span className="sd-value">{texts.join(', ')}</span>
     }
 
     return (
@@ -442,12 +534,8 @@ function ValueView({
   }
 
   if (isRecord(value)) return <DataFields data={value} />
-  if (typeof value === 'string' && /^https?:\/\//.test(value)) {
-    return (
-      <a className="sd-link" href={value} target="_blank" rel="noreferrer">
-        {value}
-      </a>
-    )
+  if (typeof value === 'string' && isHttpUrl(value)) {
+    return <LinkValue url={value} />
   }
   return <span className="sd-value">{valueToText(value) || '—'}</span>
 }

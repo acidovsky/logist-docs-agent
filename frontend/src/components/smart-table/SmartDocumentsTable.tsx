@@ -37,9 +37,36 @@ const STATE_LABELS: Record<string, string> = {
   'Выполнение завершено успешно': 'Завершено успешно',
 }
 
+// Тона статусов: от «горячего» красного к зелёному завершению.
+type StateTone = 'hot' | 'warm' | 'progress' | 'almost' | 'done' | 'neutral'
+
+const STATE_TONES: Record<string, StateTone> = {
+  Заявка: 'hot',
+  Новый: 'hot',
+  Черновик: 'hot',
+  Создан: 'hot',
+  'В пути': 'warm',
+  Отправлен: 'warm',
+  'На согласовании': 'warm',
+  'В обработке': 'progress',
+  Обрабатывается: 'progress',
+  'В работе': 'progress',
+  Доставлен: 'almost',
+  Подписан: 'almost',
+  Принят: 'almost',
+  'Выполнение завершено успешно': 'done',
+  'Завершено успешно': 'done',
+  Выполнен: 'done',
+}
+
 function formatState(value: unknown): string {
   const text = String(value ?? '').trim()
   return STATE_LABELS[text] ?? (text || '—')
+}
+
+function stateTone(value: unknown): StateTone {
+  const text = String(value ?? '').trim()
+  return STATE_TONES[text] ?? 'neutral'
 }
 
 // Колонки таблицы документов Saby. Часть колонок скрыта по умолчанию —
@@ -86,14 +113,19 @@ function createColumns(
     }),
     columnHelper.accessor('state', {
       header: 'Состояние',
-      cell: (info) => (
-        <span
-          className="st-state-cell"
-          title={String(info.getValue() ?? '')}
-        >
-          {formatState(info.getValue())}
-        </span>
-      ),
+      cell: (info) => {
+        const rawState = String(info.getValue() ?? '').trim()
+        const tone = stateTone(rawState)
+        return (
+          <span
+            className={`st-state-bar st-state-bar--${tone}`}
+            data-state-tone={tone}
+            title={rawState}
+          >
+            {formatState(rawState)}
+          </span>
+        )
+      },
     }),
     columnHelper.accessor('party_name', {
       header: 'Контрагент',

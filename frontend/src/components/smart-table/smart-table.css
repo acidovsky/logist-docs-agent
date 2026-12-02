@@ -228,6 +228,55 @@
   border-top: 1px solid #e2e8f0;
 }
 
+.st-toggle {
+  display: inline-flex;
+  min-height: 2.15rem;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 0.55rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 0.8125rem;
+  color: #334155;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.st-toggle__track {
+  position: relative;
+  width: 1.9rem;
+  height: 1.1rem;
+  flex: none;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background 0.15s;
+}
+
+.st-toggle__thumb {
+  position: absolute;
+  top: 0.1rem;
+  left: 0.1rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 999px;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+.st-toggle input:checked + .st-toggle__track {
+  background: #2563eb;
+}
+
+.st-toggle input:checked + .st-toggle__track .st-toggle__thumb {
+  transform: translateX(0.8rem);
+}
+
+.st-toggle input:checked ~ .st-toggle__text {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
 .st-wrapper {
   max-width: 100%;
   overflow-x: auto;
@@ -318,13 +367,181 @@
   white-space: nowrap;
 }
 
-.st-state-cell {
-  display: -webkit-box;
-  overflow: hidden;
+.st-state-bar {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0.16rem 0.45rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
   white-space: normal;
-  line-height: 1.3;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.st-state-bar--hot {
+  border-color: #fecaca;
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.st-state-bar--warm {
+  border-color: #fed7aa;
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.st-state-bar--progress {
+  border-color: #fde68a;
+  background: #fef9c3;
+  color: #a16207;
+}
+
+.st-state-bar--almost {
+  border-color: #d9f99d;
+  background: #ecfccb;
+  color: #4d7c0f;
+}
+
+.st-state-bar--done {
+  border-color: #bbf7d0;
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.st-state-bar--neutral {
+  border-color: #e2e8f0;
+  background: #eef2f7;
+  color: #475569;
+}
+
+/* ——— Колонки смарт-таблицы сделок ——— */
+
+.st-table th[data-column='title'],
+.st-table td[data-column='title'] {
+  width: 300px;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-table th[data-column='status'],
+.st-table td[data-column='status'] {
+  width: 130px;
+  max-width: 130px;
+  white-space: normal;
+}
+
+.st-table th[data-column='owner_email'],
+.st-table td[data-column='owner_email'] {
+  width: 220px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-table th[data-column='created_at'],
+.st-table td[data-column='created_at'],
+.st-table th[data-column='updated_at'],
+.st-table td[data-column='updated_at'] {
+  width: 150px;
+  max-width: 150px;
+  white-space: nowrap;
+}
+
+.st-table th[data-column='sections'],
+.st-table td[data-column='sections'] {
+  width: 270px;
+  max-width: 270px;
+  white-space: normal;
+}
+
+.st-table th[data-column='actions'],
+.st-table td[data-column='actions'] {
+  width: 170px;
+  max-width: 170px;
+}
+
+.st-deal-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #2563eb;
+  font: inherit;
+  font-weight: 550;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.st-deal-title:hover {
+  text-decoration: underline;
+}
+
+.st-deal-owner {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-deal-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.st-deal-badge {
+  border-radius: 999px;
+  background: #dcfce7;
+  padding: 0.08rem 0.4rem;
+  color: #166534;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.st-deal-badge--muted {
+  background: #eef2f7;
+  color: #475569;
+}
+
+.st-deal-badge--danger {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.st-deal-muted {
+  color: #94a3b8;
+}
+
+.st-deal-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.st-delete-button {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.8rem;
+  color: #b91c1c;
+  background: #fff;
+  border: 1px solid #fecaca;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.st-delete-button:hover {
+  background: #fef2f2;
 }
 
 .st-number-link {
@@ -517,6 +734,44 @@
   .st-party-cell {
     text-align: right;
     white-space: normal;
+  }
+
+  .st-table th[data-column='title'],
+  .st-table td[data-column='title'],
+  .st-table th[data-column='status'],
+  .st-table td[data-column='status'],
+  .st-table th[data-column='owner_email'],
+  .st-table td[data-column='owner_email'],
+  .st-table th[data-column='created_at'],
+  .st-table td[data-column='created_at'],
+  .st-table th[data-column='updated_at'],
+  .st-table td[data-column='updated_at'],
+  .st-table th[data-column='sections'],
+  .st-table td[data-column='sections'],
+  .st-table th[data-column='actions'],
+  .st-table td[data-column='actions'] {
+    width: auto;
+    max-width: none;
+  }
+
+  .st-deal-title {
+    overflow: visible;
+    text-align: right;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .st-deal-owner {
+    text-align: right;
+    white-space: normal;
+  }
+
+  .st-deal-sections {
+    justify-content: flex-end;
+  }
+
+  .st-deal-actions {
+    justify-content: flex-end;
   }
 
   .st-hint {
