@@ -461,24 +461,8 @@
 
 .st-table th[data-column='documents'],
 .st-table td[data-column='documents'] {
-  width: 200px;
-  max-width: 200px;
-  white-space: normal;
-  vertical-align: top;
-}
-
-.st-table th[data-column='unresolved'],
-.st-table td[data-column='unresolved'] {
-  width: 280px;
-  max-width: 280px;
-  white-space: normal;
-  vertical-align: top;
-}
-
-.st-table th[data-column='empty'],
-.st-table td[data-column='empty'] {
-  width: 200px;
-  max-width: 200px;
+  width: 380px;
+  max-width: 380px;
   white-space: normal;
   vertical-align: top;
 }
@@ -510,78 +494,26 @@
   white-space: nowrap;
 }
 
-/* ——— Колонки «Документы» / «Не разобрано» / «Нет документов» ——— */
+/* ——— Колонка «Документы»: батончики разделов ——— */
 
 .st-deal-muted {
   color: #94a3b8;
 }
 
-.st-deal-docs {
+.st-deal-pills {
   display: flex;
-  flex-direction: column;
-  gap: 0.32rem;
+  flex-wrap: wrap;
+  gap: 0.3rem;
   min-width: 0;
 }
 
-.st-deal-docs__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  align-self: flex-start;
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: none;
-  color: #1e293b;
-  font: inherit;
-  font-size: 0.74rem;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-
-.st-deal-docs__label:hover,
-.st-deal-docs__label:focus-visible {
-  color: #1d4ed8;
-}
-
-.st-deal-docs__label:focus-visible {
-  outline: none;
-  text-decoration: underline;
-}
-
-.st-deal-docs__dot {
+.st-deal-pill {
   flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+  font-family: inherit;
 }
 
-.st-deal-docs__list {
-  margin: 0;
-  padding-left: 0.85rem;
-  list-style: none;
-}
-
-.st-deal-docs__item {
-  font-size: 0.72rem;
-  line-height: 1.4;
-  color: #475569;
-  overflow-wrap: anywhere;
-}
-
-.st-deal-empty-list {
-  margin: 0;
-  padding-left: 0.85rem;
-  list-style: none;
-}
-
-.st-deal-empty-item {
-  font-size: 0.72rem;
-  line-height: 1.4;
-  color: #94a3b8;
+button.st-deal-pill {
+  cursor: pointer;
 }
 
 .st-number-link {
@@ -788,10 +720,6 @@
   .st-table td[data-column='updated_at'],
   .st-table th[data-column='documents'],
   .st-table td[data-column='documents'],
-  .st-table th[data-column='unresolved'],
-  .st-table td[data-column='unresolved'],
-  .st-table th[data-column='empty'],
-  .st-table td[data-column='empty'],
   .st-table th[data-column='actions'],
   .st-table td[data-column='actions'] {
     width: auto;
@@ -810,15 +738,11 @@
     white-space: normal;
   }
 
-  .st-table td[data-column='documents'],
-  .st-table td[data-column='unresolved'],
-  .st-table td[data-column='empty'] {
+  .st-table td[data-column='documents'] {
     display: block;
   }
 
-  .st-table td[data-column='documents']::before,
-  .st-table td[data-column='unresolved']::before,
-  .st-table td[data-column='empty']::before {
+  .st-table td[data-column='documents']::before {
     content: none;
   }
 

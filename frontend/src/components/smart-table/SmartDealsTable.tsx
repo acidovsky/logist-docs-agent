@@ -37,54 +37,40 @@ const columnHelper = createColumnHelper<Deal>()
 
 const OTHER_TAB_KEY = 'other'
 
-interface DealDocumentsParts {
-  // Разделы с загруженными файлами: подпись и число документов.
-  filled: { key: string; label: string; count: number }[]
-  // Документы без раздела («Другое») — имена файлов.
-  unresolved: string[]
-  // Разделы, в которых документов нет.
-  empty: string[]
-}
-
-function splitDealDocuments(deal: Deal): DealDocumentsParts {
-  const documents = deal.documents ?? {}
-  const filled: { key: string; label: string; count: number }[] = []
-  const empty: string[] = []
-
-  for (const tab of SECTION_TABS) {
-    const names = documents[tab.key] ?? []
-    if (names.length > 0) {
-      filled.push({ key: tab.key, label: tab.label, count: names.length })
-    } else {
-      empty.push(tab.label)
-    }
-  }
-
-  return {
-    filled,
-    unresolved: documents[OTHER_TAB_KEY] ?? [],
-    empty,
-  }
-}
-
-// Колонка «Документы»: разделы с файлами, без имён файлов.
-function FilledSectionsCell({
+// Колонка «Документы»: все разделы в виде батончиков, как у статусов.
+// Зелёные — есть документы (с числом), серые — документов нет.
+function DealDocumentsCell({
   deal,
   onOpenTab,
 }: {
   deal: Deal
   onOpenTab: (tab: string) => void
 }) {
-  const { filled } = splitDealDocuments(deal)
-  if (filled.length === 0) return <span className="st-deal-muted">—</span>
+  const documents = deal.documents ?? {}
+  const filled: { key: string; label: string; count: number }[] = []
+  const empty: string[] = []
+
+  for (const tab of SECTION_TABS) {
+    const count = (documents[tab.key] ?? []).length
+    if (count > 0) {
+      filled.push({ key: tab.key, label: tab.label, count })
+    } else {
+      empty.push(tab.label)
+    }
+  }
+  const otherCount = (documents[OTHER_TAB_KEY] ?? []).length
+
+  if (filled.length === 0 && empty.length === 0 && otherCount === 0) {
+    return <span className="st-deal-muted">—</span>
+  }
 
   return (
-    <div className="st-deal-docs">
+    <div className="st-deal-pills">
       {filled.map((section) => (
         <button
           key={section.key}
           type="button"
-          className="st-deal-docs__label"
+          className="st-state-bar st-state-bar--done st-deal-pill"
           title={`Открыть сделку на вкладке «${section.label}»`}
           onClick={(event) => {
             event.stopPropagation()
@@ -92,43 +78,32 @@ function FilledSectionsCell({
           }}
           onDoubleClick={(event) => event.stopPropagation()}
         >
-          <span className="st-deal-docs__dot" aria-hidden="true" />
           {section.label} ({section.count})
         </button>
       ))}
-    </div>
-  )
-}
-
-// Колонка «Не разобрано»: документы без раздела («Другое»).
-function UnresolvedCell({ deal }: { deal: Deal }) {
-  const { unresolved } = splitDealDocuments(deal)
-  if (unresolved.length === 0) return <span className="st-deal-muted">—</span>
-
-  return (
-    <ul className="st-deal-docs__list">
-      {unresolved.map((name, index) => (
-        <li key={index} className="st-deal-docs__item" title={name}>
-          {name}
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-// Колонка «Нет документов»: разделы без загруженных файлов.
-function EmptySectionsCell({ deal }: { deal: Deal }) {
-  const { empty } = splitDealDocuments(deal)
-  if (empty.length === 0) return <span className="st-deal-muted">—</span>
-
-  return (
-    <ul className="st-deal-empty-list">
+      {otherCount > 0 && (
+        <button
+          type="button"
+          className="st-state-bar st-state-bar--warm st-deal-pill"
+          title="Открыть сделку на вкладке «Другое»"
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpenTab(OTHER_TAB_KEY)
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          Другое ({otherCount})
+        </button>
+      )}
       {empty.map((label) => (
-        <li key={label} className="st-deal-empty-item">
+        <span
+          key={label}
+          className="st-state-bar st-state-bar--neutral st-deal-pill"
+        >
           {label}
-        </li>
+        </span>
       ))}
-    </ul>
+    </div>
   )
 }
 
@@ -192,21 +167,11 @@ function createColumns(
       id: 'documents',
       header: 'Документы',
       cell: (info) => (
-        <FilledSectionsCell
+        <DealDocumentsCell
           deal={info.row.original}
           onOpenTab={(tab) => onOpenTab(info.row.original.id, tab)}
         />
       ),
-    }),
-    columnHelper.display({
-      id: 'unresolved',
-      header: 'Не разобрано',
-      cell: (info) => <UnresolvedCell deal={info.row.original} />,
-    }),
-    columnHelper.display({
-      id: 'empty',
-      header: 'Нет документов',
-      cell: (info) => <EmptySectionsCell deal={info.row.original} />,
     }),
   ]
 }
