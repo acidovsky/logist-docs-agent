@@ -256,6 +256,21 @@
   font-size: 0.8rem;
 }
 
+.st-table th[data-column='number'],
+.st-table td[data-column='number'] {
+  width: 94px;
+  max-width: 94px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.st-table th[data-column='state'],
+.st-table td[data-column='state'] {
+  width: 116px;
+  max-width: 116px;
+  white-space: normal;
+}
+
 .st-table th[data-column='name'],
 .st-table td[data-column='name'] {
   width: 280px;
@@ -266,8 +281,8 @@
 
 .st-table th[data-column='party_name'],
 .st-table td[data-column='party_name'] {
-  width: 220px;
-  max-width: 220px;
+  width: 260px;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -301,6 +316,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.st-state-cell {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.3;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .st-number-link {

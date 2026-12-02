@@ -32,6 +32,16 @@ interface SmartDocumentsTableProps {
 
 const columnHelper = createColumnHelper<SabyDocumentItem>()
 
+// Сокращаем длинные состояния, чтобы колонка оставалась компактной.
+const STATE_LABELS: Record<string, string> = {
+  'Выполнение завершено успешно': 'Завершено успешно',
+}
+
+function formatState(value: unknown): string {
+  const text = String(value ?? '').trim()
+  return STATE_LABELS[text] ?? (text || '—')
+}
+
 // Колонки таблицы документов Saby. Часть колонок скрыта по умолчанию —
 // их можно включить в меню «Настроить колонки».
 function createColumns(
@@ -45,6 +55,7 @@ function createColumns(
         <button
           type="button"
           className="st-number-link"
+          title={String(info.getValue() ?? '')}
           onClick={(event) => {
             event.stopPropagation()
             onSelect(info.row.original.id)
@@ -75,7 +86,14 @@ function createColumns(
     }),
     columnHelper.accessor('state', {
       header: 'Состояние',
-      cell: (info) => info.getValue() || '—',
+      cell: (info) => (
+        <span
+          className="st-state-cell"
+          title={String(info.getValue() ?? '')}
+        >
+          {formatState(info.getValue())}
+        </span>
+      ),
     }),
     columnHelper.accessor('party_name', {
       header: 'Контрагент',
@@ -92,7 +110,6 @@ function createColumns(
     columnHelper.display({
       id: 'actions',
       header: 'Действие',
-      enableHiding: false,
       cell: (info) => (
         <button
           type="button"
@@ -124,6 +141,8 @@ export function SmartDocumentsTable({
   const [sorting, setSorting] = useState<SortingState>([{ id: 'date', desc: true }])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
     party_inn: false,
+    type_name: false,
+    actions: false,
   })
   const [filtersOpen, setFiltersOpen] = useState(false)
 
