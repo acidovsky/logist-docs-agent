@@ -23,6 +23,7 @@ class UserRead(UserBase):
 
     id: int
     is_active: bool
+    role: str = "user"
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -100,6 +101,12 @@ class DocumentTypeUpdate(BaseModel):
     """Ручная смена типа документа."""
 
     doc_type: str
+
+
+class DocumentTabUpdate(BaseModel):
+    """Перенос документа в другой раздел (или в «Другое» — 'other')."""
+
+    tab: str
 
 
 class DocumentTextRead(BaseModel):

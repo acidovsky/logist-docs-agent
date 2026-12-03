@@ -1,21 +1,87 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { VisibilityState } from '@tanstack/react-table'
 import { getErrorMessage } from '../api/client'
 import { getSabyDocuments, getSabyTypes } from '../api/deals'
+import { getMySettings, saveMySettings } from '../api/settings'
 import type { SabyTypeSummary } from '../api/types'
 import { SmartDocumentsTable } from '../components/smart-table/SmartDocumentsTable'
 import {
   createEmptySabyFilters,
+  parseSabyFilters,
+  serializeSabyFilters,
   type SabyTableFilters,
 } from '../components/smart-table/tableFilters'
+
+// Колонки Saby, скрытые по умолчанию; профиль пользователя их переопределяет.
+const DEFAULT_COLUMNS: VisibilityState = {
+  number: false,
+  party_inn: false,
+  type_name: false,
+  actions: false,
+}
 
 // Страница просмотра документов Saby, доступных компании.
 export default function SabyDocuments() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [selectedType, setSelectedType] = useState<string>('')
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null)
   const [filters, setFilters] = useState<SabyTableFilters>(() => createEmptySabyFilters())
+  const [columnVisibility, setColumnVisibility] =
+    useState<VisibilityState>(DEFAULT_COLUMNS)
+  const hydratedRef = useRef(false)
+  const saveTimerRef = useRef<number | undefined>(undefined)
+
+  // Настройки отображения сохраняются в профиле пользователя на бэкенде.
+  const settingsQuery = useQuery({
+    queryKey: ['user-settings'],
+    queryFn: getMySettings,
+    staleTime: Infinity,
+  })
+  const settingsMutation = useMutation({
+    mutationFn: saveMySettings,
+    // Кеш получает объединённые настройки, чтобы возврат на страницу
+    // не откатил только что изменённые фильтры и колонки.
+    onSuccess: (data) => queryClient.setQueryData(['user-settings'], data),
+    onError: () => undefined,
+  })
+
+  useEffect(() => {
+    if (!settingsQuery.data || hydratedRef.current) return
+    hydratedRef.current = true
+    const saved = settingsQuery.data.saby
+    if (saved?.filters) setFilters(parseSabyFilters(saved.filters))
+    if (saved?.columns) setColumnVisibility({ ...DEFAULT_COLUMNS, ...saved.columns })
+  }, [settingsQuery.data])
+
+  useEffect(() => () => window.clearTimeout(saveTimerRef.current), [])
+
+  function persistSettings(
+    nextFilters: SabyTableFilters,
+    nextColumns: VisibilityState,
+  ): void {
+    window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      settingsMutation.mutate({
+        saby: {
+          filters: serializeSabyFilters(nextFilters),
+          columns: { ...nextColumns },
+        },
+      })
+    }, 400)
+  }
+
+  function handleFiltersChange(next: SabyTableFilters): void {
+    setFilters(next)
+    if (hydratedRef.current) persistSettings(next, columnVisibility)
+  }
+
+  function handleColumnsChange(next: VisibilityState): void {
+    setColumnVisibility(next)
+    if (hydratedRef.current) persistSettings(filters, next)
+  }
 
   const typesQuery = useQuery({
     queryKey: ['saby-types'],
@@ -89,7 +155,9 @@ export default function SabyDocuments() {
               documents={documentsQuery.data}
               loading={documentsQuery.isLoading}
               filters={filters}
-              onFiltersChange={setFilters}
+              onFiltersChange={handleFiltersChange}
+              columnVisibility={columnVisibility}
+              onColumnVisibilityChange={handleColumnsChange}
               selectedId={selectedRowId}
               onSelect={setSelectedRowId}
               onOpen={(id) => navigate(`/saby/documents/${encodeURIComponent(id)}`)}

@@ -1,4 +1,7 @@
+import { useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { getCurrentUser } from './api/auth'
 import { getToken, removeToken } from './api/client'
 import ProtectedRoute from './components/ProtectedRoute'
 import Login from './pages/Login'
@@ -29,6 +32,26 @@ function MenuLink({ to, children }: { to: string; children: string }) {
 function Navigation() {
   const navigate = useNavigate()
   const authenticated = Boolean(getToken())
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const userQuery = useQuery({
+    queryKey: ['current-user'],
+    queryFn: getCurrentUser,
+    enabled: authenticated,
+    staleTime: 5 * 60 * 1000,
+  })
+
+  // Закрываем меню по клику вне него.
+  useEffect(() => {
+    if (!menuOpen) return
+    function handlePointerDown(event: MouseEvent): void {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    return () => document.removeEventListener('mousedown', handlePointerDown)
+  }, [menuOpen])
 
   function handleLogout(): void {
     removeToken()
@@ -46,13 +69,43 @@ function Navigation() {
             <MenuLink to="/deals">Сделки</MenuLink>
             <MenuLink to="/saby">Документы Saby</MenuLink>
             <MenuLink to="/saby/structure">Структура Saby</MenuLink>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="ml-auto text-sm text-slate-600 hover:text-slate-900"
-            >
-              Выйти
-            </button>
+            <div className="relative ml-auto" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((value) => !value)}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                className="flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900"
+              >
+                {userQuery.data?.email ?? 'Профиль'}
+                <span aria-hidden="true">▾</span>
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-20 mt-2 w-64 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+                >
+                  <div className="border-b border-slate-100 px-3 py-2">
+                    <p className="truncate text-sm font-medium text-slate-800">
+                      {userQuery.data?.email ?? 'Пользователь'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {userQuery.data?.role === 'admin'
+                        ? 'Администратор'
+                        : 'Пользователь'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleLogout}
+                    className="mt-1 w-full rounded px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50"
+                  >
+                    Выйти
+                  </button>
+                </div>
+              )}
+            </div>
           </>
         ) : (
           <>

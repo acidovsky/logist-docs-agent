@@ -29,6 +29,9 @@ interface SmartDealsTableProps {
   loading?: boolean
   filters: DealTableFilters
   onFiltersChange: (next: DealTableFilters) => void
+  // Видимость колонок хранится на странице, чтобы сохранять её в профиле.
+  columnVisibility: VisibilityState
+  onColumnVisibilityChange: (next: VisibilityState) => void
   onOpen: (id: number) => void
   onOpenTab: (id: number, tab: string) => void
 }
@@ -182,13 +185,12 @@ export function SmartDealsTable({
   loading = false,
   filters,
   onFiltersChange,
+  columnVisibility,
+  onColumnVisibilityChange,
   onOpen,
   onOpenTab,
 }: SmartDealsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'created_at', desc: true }])
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
-    updated_at: false,
-  })
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<number | null>(null)
 
@@ -206,7 +208,12 @@ export function SmartDealsTable({
     columns,
     state: { sorting, columnVisibility },
     onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
+    onColumnVisibilityChange: (updater) => {
+      // TanStack передаёт функцию или готовый объект — повторяем его логику.
+      const next =
+        typeof updater === 'function' ? updater(columnVisibility) : updater
+      onColumnVisibilityChange(next)
+    },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   })

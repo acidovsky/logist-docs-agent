@@ -1,5 +1,6 @@
 """Точка входа FastAPI-приложения."""
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,8 +17,9 @@ from .routers import deals as deals_router
 from .routers import documents as documents_router
 from .routers import fields as fields_router
 from .routers import saby as saby_router
+from .routers import users as users_router
 from .services import field_checklist
-from .models import Deal, utcnow
+from .models import Deal, User, utcnow
 
 
 def _migrate_document_tab_key() -> None:
@@ -44,12 +46,28 @@ def _normalize_deal_statuses() -> None:
         session.commit()
 
 
+def _ensure_admin_users() -> None:
+    """Выдать роль администратора почтам из ADMIN_EMAILS."""
+    raw = os.getenv("ADMIN_EMAILS", "acidovsky@gmail.com")
+    emails = {email.strip().lower() for email in raw.split(",") if email.strip()}
+    if not emails:
+        return
+    with Session(engine) as session:
+        users = session.exec(select(User).where(User.email.in_(emails))).all()
+        for user in users:
+            if user.role != "admin":
+                user.role = "admin"
+                session.add(user)
+        session.commit()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Создать таблицы при старте и корректно закрыть ресурсы."""
     create_db_and_tables()
     _migrate_document_tab_key()
     _normalize_deal_statuses()
+    _ensure_admin_users()
     yield
 
 
@@ -74,6 +92,7 @@ app.include_router(deals_router.router)
 app.include_router(documents_router.router)
 app.include_router(fields_router.router)
 app.include_router(saby_router.router)
+app.include_router(users_router.router)
 
 
 @app.get("/api/health")

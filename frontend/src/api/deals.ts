@@ -136,6 +136,18 @@ export async function updateDocumentType(
   return response.data
 }
 
+// Ручной перенос документа в раздел. 'other' — вкладка «Другое».
+export async function updateDocumentTab(
+  documentId: number,
+  tab: string,
+): Promise<DocumentItem> {
+  const response = await client.patch<DocumentItem>(
+    `/documents/${documentId}/tab`,
+    { tab },
+  )
+  return response.data
+}
+
 // Удаление документа.
 export async function deleteDocument(documentId: number): Promise<void> {
   await client.delete(`/documents/${documentId}`)

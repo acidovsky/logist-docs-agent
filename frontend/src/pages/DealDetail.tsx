@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
+import { getCurrentUser } from '../api/auth'
 import DealFieldsPanel from '../components/DealFieldsPanel'
 import {
   FALLBACK_DOCUMENT_TYPES,
@@ -52,6 +53,11 @@ export default function DealDetail() {
     queryKey: ['checklist', id],
     queryFn: () => getChecklist(id),
     enabled,
+  })
+  const userQuery = useQuery({
+    queryKey: ['current-user'],
+    queryFn: getCurrentUser,
+    staleTime: 5 * 60 * 1000,
   })
   const documentTypesQuery = useQuery({
     queryKey: ['document-types'],
@@ -163,8 +169,10 @@ export default function DealDetail() {
     return <p className="text-red-600">{getErrorMessage(dealQuery.error)}</p>
   }
 
-  // Чужие сделки доступны только для просмотра.
+  // Чужие сделки доступны только для просмотра, админ правит любые.
   const isOwner = dealQuery.data?.is_owner ?? false
+  const isAdmin = userQuery.data?.role === 'admin'
+  const canEdit = isOwner || isAdmin
 
   return (
     <section className="space-y-6">
@@ -178,7 +186,7 @@ export default function DealDetail() {
             {getDealStatusLabel(dealQuery.data?.status ?? 'open')}
           </span>
         </div>
-        {isOwner && dealQuery.data?.status === 'open' && (
+        {canEdit && dealQuery.data?.status === 'open' && (
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -202,7 +210,7 @@ export default function DealDetail() {
             </button>
           </div>
         )}
-        {isOwner && checklistQuery.data && !canComplete && (
+        {canEdit && checklistQuery.data && !canComplete && (
           <p className="mt-1 text-xs text-slate-500">
             Не хватает заполненных разделов: {missingSections.join(', ')}
           </p>
@@ -210,7 +218,7 @@ export default function DealDetail() {
         {statusError && (
           <p className="mt-1 text-sm text-red-600">{statusError}</p>
         )}
-        {isOwner && (
+        {canEdit && (
           <div className="mt-3 flex justify-end">
             <button
               type="button"
@@ -222,7 +230,7 @@ export default function DealDetail() {
             </button>
           </div>
         )}
-        {!isOwner && (
+        {!canEdit && (
           <p className="mt-3 text-sm text-slate-500">
             Сделка создана другим пользователем — доступна только для просмотра.
           </p>
@@ -231,7 +239,8 @@ export default function DealDetail() {
 
       <DealFieldsPanel
         dealId={id}
-        readOnly={!isOwner}
+        readOnly={!canEdit}
+        documentTypes={documentTypes}
         documents={documentsQuery.data ?? []}
         onRefresh={refreshDealData}
         onOpenDocument={(documentId) => void showSource(documentId)}
@@ -239,8 +248,11 @@ export default function DealDetail() {
         onDeleteDocument={handleDeleteDocument}
       />
 
-      <div className="rounded-lg border border-slate-200 bg-white p-6">
-        <h2 className="text-lg font-semibold">Документы</h2>
+      {/* Общий список всех вложений свёрнут: документы раздела видны выше. */}
+      <details className="rounded-lg border border-slate-200 bg-white p-6">
+        <summary className="cursor-pointer text-lg font-semibold">
+          Все документы сделки ({documentsQuery.data?.length ?? 0})
+        </summary>
         {documentsQuery.isLoading && (
           <p className="mt-2 text-slate-600">Загрузка…</p>
         )}
@@ -273,7 +285,7 @@ export default function DealDetail() {
                     <select
                       aria-label={`Тип документа ${document.filename}`}
                       value={document.doc_type ?? 'Другое'}
-                      disabled={!isOwner || typeMutation.isPending}
+                      disabled={!canEdit || typeMutation.isPending}
                       onChange={(event) =>
                         typeMutation.mutate({
                           documentId: document.id,
@@ -329,7 +341,7 @@ export default function DealDetail() {
                           Текст не распознан
                         </span>
                       )}
-                      {isOwner && (
+                      {canEdit && (
                         <button
                           type="button"
                           onClick={() => handleDeleteDocument(document)}
@@ -345,7 +357,7 @@ export default function DealDetail() {
             </tbody>
           </table>
         </div>
-      </div>
+      </details>
 
       {typeMutation.isError && (
         <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">

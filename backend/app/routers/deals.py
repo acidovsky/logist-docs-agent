@@ -42,9 +42,9 @@ def _get_owned_deal(
     current_user: User,
     session: Session,
 ) -> Deal:
-    """Изменить сделку может только её владелец."""
+    """Изменить сделку может её владелец или администратор."""
     deal = _get_deal(deal_id, session)
-    if deal.owner_id != current_user.id:
+    if deal.owner_id != current_user.id and current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет прав доступа к сделке",

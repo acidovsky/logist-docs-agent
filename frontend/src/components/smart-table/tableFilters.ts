@@ -97,6 +97,44 @@ export function applySabyFilters(
   })
 }
 
+// Фильтры в формате JSON для профиля пользователя.
+export interface SavedSabyFilters {
+  query: string
+  dateFrom: string
+  dateTo: string
+  hiddenTypes: string[]
+  hiddenStates: string[]
+}
+
+// Преобразовать фильтры в сохраняемый вид.
+export function serializeSabyFilters(filters: SabyTableFilters): SavedSabyFilters {
+  return {
+    query: filters.query,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+    hiddenTypes: [...filters.hiddenTypes],
+    hiddenStates: [...filters.hiddenStates],
+  }
+}
+
+// Восстановить фильтры из профиля, подставив значения по умолчанию.
+export function parseSabyFilters(raw: unknown): SabyTableFilters {
+  const defaults = createEmptySabyFilters()
+  if (!raw || typeof raw !== 'object') return defaults
+  const data = raw as Partial<SavedSabyFilters>
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : []
+  return {
+    query: typeof data.query === 'string' ? data.query : defaults.query,
+    dateFrom: typeof data.dateFrom === 'string' ? data.dateFrom : defaults.dateFrom,
+    dateTo: typeof data.dateTo === 'string' ? data.dateTo : defaults.dateTo,
+    hiddenTypes: new Set(strings(data.hiddenTypes)),
+    hiddenStates: new Set(strings(data.hiddenStates)),
+  }
+}
+
 // Есть ли хотя бы один активный фильтр.
 export function hasActiveSabyFilters(filters: SabyTableFilters): boolean {
   return (

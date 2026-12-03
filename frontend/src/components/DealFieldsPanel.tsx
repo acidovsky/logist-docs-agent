@@ -7,15 +7,21 @@ import {
   addFieldRow,
   deleteFieldRow,
   getDealFields,
+  getDocumentTypes,
   getSabyCounterparties,
   importSabyCounterparties,
   updateDealField,
+  updateDocumentTab,
+  updateDocumentType,
   uploadDocuments,
   type FieldValueInput,
 } from '../api/deals'
 import {
+  DOCUMENT_TYPE_TABS,
+  FALLBACK_DOCUMENT_TYPES,
   formatConfidence,
   formatUploadedAt,
+  SECTION_TABS,
   type DocumentItem,
   type FieldRow,
   type FieldValue,
@@ -81,6 +87,8 @@ interface DealFieldsPanelProps {
   dealId: number
   readOnly?: boolean
   documents?: DocumentItem[]
+  // Список типов передаётся карточкой, чтобы не запрашивать его повторно.
+  documentTypes?: string[]
   onRefresh?: () => void
   onOpenDocument?: (documentId: number) => void
   onShowOcr?: (document: DocumentItem) => void
@@ -93,6 +101,7 @@ export default function DealFieldsPanel({
   dealId,
   readOnly = false,
   documents = [],
+  documentTypes,
   onRefresh,
   onOpenDocument,
   onShowOcr,
@@ -108,6 +117,11 @@ export default function DealFieldsPanel({
   const requestedTab = searchParams.get('tab')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
+  // Черновики типа и раздела для каждого документа (ручная разметка).
+  const [documentDrafts, setDocumentDrafts] = useState<
+    Record<number, { docType: string; tab: string }>
+  >({})
+  const [documentError, setDocumentError] = useState('')
 
   // При получении данных сервера обновляем черновики введённых значений.
   useEffect(() => {
@@ -122,6 +136,34 @@ export default function DealFieldsPanel({
     })
     setDrafts(next)
   }, [fieldsQuery.data])
+
+  // Типы документов нужны для ручного выбора; карточка обычно передаёт их.
+  const documentTypesQuery = useQuery({
+    queryKey: ['document-types'],
+    queryFn: getDocumentTypes,
+    enabled: documentTypes === undefined,
+  })
+  const availableDocumentTypes =
+    documentTypes?.length
+      ? documentTypes
+      : documentTypesQuery.data?.length
+        ? documentTypesQuery.data
+        : FALLBACK_DOCUMENT_TYPES
+
+  // Подставляем текущие тип и раздел документа в черновики.
+  useEffect(() => {
+    setDocumentDrafts((previous) => {
+      const next = { ...previous }
+      for (const document of documents) {
+        if (next[document.id]) continue
+        next[document.id] = {
+          docType: document.doc_type ?? 'Другое',
+          tab: document.tab_key ?? OTHER_TAB_KEY,
+        }
+      }
+      return next
+    })
+  }, [documents])
 
   function applyFields(data: Awaited<ReturnType<typeof getDealFields>>): void {
     queryClient.setQueryData(['deal-fields', dealId], data)
@@ -155,6 +197,60 @@ export default function DealFieldsPanel({
     },
     onError: (mutationError: unknown) => setError(getErrorMessage(mutationError)),
   })
+
+  // Ручная разметка документа: сначала тип, затем перенос в раздел.
+  const documentMutation = useMutation({
+    mutationFn: async (input: {
+      document: DocumentItem
+      docType: string
+      tab: string
+    }): Promise<void> => {
+      const currentType = input.document.doc_type ?? 'Другое'
+      const currentTab = input.document.tab_key ?? OTHER_TAB_KEY
+      if (input.docType !== currentType) {
+        await updateDocumentType(input.document.id, input.docType)
+      }
+      if (input.tab !== currentTab) {
+        await updateDocumentTab(input.document.id, input.tab)
+      }
+    },
+    onSuccess: () => {
+      setDocumentError('')
+      queryClient.invalidateQueries({ queryKey: ['deal-fields', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['documents', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['deals'] })
+      onRefresh?.()
+    },
+    onError: (mutationError: unknown) =>
+      setDocumentError(getErrorMessage(mutationError)),
+  })
+
+  // При смене типа предлагаем очевидный раздел, но оставляем ручной выбор.
+  function changeDocumentType(documentId: number, docType: string): void {
+    setDocumentDrafts((previous) => {
+      const current = previous[documentId] ?? {
+        docType,
+        tab: OTHER_TAB_KEY,
+      }
+      return {
+        ...previous,
+        [documentId]: {
+          docType,
+          tab: DOCUMENT_TYPE_TABS[docType] ?? current.tab,
+        },
+      }
+    })
+  }
+
+  function changeDocumentTab(documentId: number, tab: string): void {
+    setDocumentDrafts((previous) => ({
+      ...previous,
+      [documentId]: {
+        docType: previous[documentId]?.docType ?? 'Другое',
+        tab,
+      },
+    }))
+  }
 
   // Выбор контрагентов из входящих документов Saby.
   const [sabyOpen, setSabyOpen] = useState(false)
@@ -331,9 +427,106 @@ export default function DealFieldsPanel({
         )}
 
         {currentTab.key === OTHER_TAB_KEY && (
-          <p className="text-sm text-slate-600">
-            Здесь отображаются документы без привязки к разделу.
-          </p>
+          <div className="rounded-lg border border-slate-200 p-4">
+            <h3 className="text-sm font-semibold text-slate-700">
+              Разметка документов
+            </h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Выберите тип и раздел — документ переедет в нужную вкладку.
+              Раздел подставляется по типу, но его можно изменить.
+            </p>
+            {currentDocuments.length === 0 && (
+              <p className="mt-3 text-sm text-slate-500">
+                В «Другое» нет документов.
+              </p>
+            )}
+            <ul className="mt-3 space-y-3">
+              {currentDocuments.map((document) => {
+                const draft = documentDrafts[document.id] ?? {
+                  docType: document.doc_type ?? 'Другое',
+                  tab: document.tab_key ?? OTHER_TAB_KEY,
+                }
+                return (
+                  <li
+                    key={document.id}
+                    className="rounded border border-slate-100 bg-slate-50 p-3 text-sm"
+                  >
+                    <p className="font-medium">{document.filename}</p>
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <label className="block">
+                        <span className="text-xs font-medium text-slate-600">
+                          Тип
+                        </span>
+                        <select
+                          value={draft.docType}
+                          onChange={(event) =>
+                            changeDocumentType(document.id, event.target.value)
+                          }
+                          disabled={readOnly}
+                          className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-sm disabled:bg-slate-100"
+                        >
+                          {availableDocumentTypes.map((type) => (
+                            <option key={type} value={type}>
+                              {type}
+                            </option>
+                          ))}
+                          {!availableDocumentTypes.includes('Другое') && (
+                            <option value="Другое">Другое</option>
+                          )}
+                          {!availableDocumentTypes.includes(draft.docType) &&
+                            draft.docType !== 'Другое' && (
+                              <option value={draft.docType}>{draft.docType}</option>
+                            )}
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="text-xs font-medium text-slate-600">
+                          Раздел
+                        </span>
+                        <select
+                          value={draft.tab}
+                          onChange={(event) =>
+                            changeDocumentTab(document.id, event.target.value)
+                          }
+                          disabled={readOnly}
+                          className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-sm disabled:bg-slate-100"
+                        >
+                          {SECTION_TABS.map((tab) => (
+                            <option key={tab.key} value={tab.key}>
+                              {tab.label}
+                            </option>
+                          ))}
+                          <option value={OTHER_TAB_KEY}>{OTHER_TAB_LABEL}</option>
+                        </select>
+                      </label>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            documentMutation.mutate({
+                              document,
+                              docType: draft.docType,
+                              tab: draft.tab,
+                            })
+                          }
+                          disabled={
+                            documentMutation.isPending ||
+                            draft.tab === OTHER_TAB_KEY
+                          }
+                          className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          Применить
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+            {documentError && (
+              <p className="mt-2 text-sm text-red-600">{documentError}</p>
+            )}
+          </div>
         )}
 
         {currentTab.rows.map((row, rowIndex) => {

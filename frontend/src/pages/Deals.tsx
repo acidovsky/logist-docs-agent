@@ -1,13 +1,20 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { VisibilityState } from '@tanstack/react-table'
 import { getErrorMessage } from '../api/client'
 import { createDeal, getDeals } from '../api/deals'
+import { getMySettings, saveMySettings } from '../api/settings'
 import { SmartDealsTable } from '../components/smart-table/SmartDealsTable'
 import {
   createDefaultDealFilters,
+  parseDealFilters,
+  serializeDealFilters,
   type DealTableFilters,
 } from '../components/smart-table/dealFilters'
+
+// Колонки, скрытые по умолчанию; профиль пользователя их переопределяет.
+const DEFAULT_COLUMNS: VisibilityState = { updated_at: false }
 
 export default function Deals() {
   const queryClient = useQueryClient()
@@ -17,6 +24,63 @@ export default function Deals() {
   const [formError, setFormError] = useState('')
   // «Мои» и «Открытые» фильтруются уже в смарт-таблице.
   const [filters, setFilters] = useState<DealTableFilters>(() => createDefaultDealFilters())
+  const [columnVisibility, setColumnVisibility] =
+    useState<VisibilityState>(DEFAULT_COLUMNS)
+  const hydratedRef = useRef(false)
+  const saveTimerRef = useRef<number | undefined>(undefined)
+
+  // Настройки отображения сохраняются в профиле пользователя на бэкенде.
+  const settingsQuery = useQuery({
+    queryKey: ['user-settings'],
+    queryFn: getMySettings,
+    staleTime: Infinity,
+  })
+  const settingsMutation = useMutation({
+    mutationFn: saveMySettings,
+    // Сервер возвращает объединённые настройки — кладём их в кеш,
+    // чтобы возврат на страницу не откатил только что выбранные фильтры.
+    onSuccess: (data) => queryClient.setQueryData(['user-settings'], data),
+    // Ошибку сохранения не показываем поверх таблицы: фильтры продолжают
+    // работать, а сервер можно будет поправить позже.
+    onError: () => undefined,
+  })
+
+  // Восстанавливаем фильтры и колонки один раз после загрузки профиля.
+  useEffect(() => {
+    if (!settingsQuery.data || hydratedRef.current) return
+    hydratedRef.current = true
+    const saved = settingsQuery.data.deals
+    if (saved?.filters) setFilters(parseDealFilters(saved.filters))
+    if (saved?.columns) setColumnVisibility({ ...DEFAULT_COLUMNS, ...saved.columns })
+  }, [settingsQuery.data])
+
+  useEffect(() => () => window.clearTimeout(saveTimerRef.current), [])
+
+  function persistSettings(
+    nextFilters: DealTableFilters,
+    nextColumns: VisibilityState,
+  ): void {
+    // Небольшая задержка не даёт сохранять настройки на каждую букву поиска.
+    window.clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      settingsMutation.mutate({
+        deals: {
+          filters: serializeDealFilters(nextFilters),
+          columns: { ...nextColumns },
+        },
+      })
+    }, 400)
+  }
+
+  function handleFiltersChange(next: DealTableFilters): void {
+    setFilters(next)
+    if (hydratedRef.current) persistSettings(next, columnVisibility)
+  }
+
+  function handleColumnsChange(next: VisibilityState): void {
+    setColumnVisibility(next)
+    if (hydratedRef.current) persistSettings(filters, next)
+  }
 
   const dealsQuery = useQuery({
     queryKey: ['deals'],
@@ -101,7 +165,9 @@ export default function Deals() {
           deals={dealsQuery.data ?? []}
           loading={dealsQuery.isLoading}
           filters={filters}
-          onFiltersChange={setFilters}
+          onFiltersChange={handleFiltersChange}
+          columnVisibility={columnVisibility}
+          onColumnVisibilityChange={handleColumnsChange}
           onOpen={(id) => navigate(`/deals/${id}`)}
           onOpenTab={(id, tab) =>
             navigate(`/deals/${id}?tab=${encodeURIComponent(tab)}`)

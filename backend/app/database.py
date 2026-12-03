@@ -45,10 +45,23 @@ def _ensure_document_columns() -> None:
                 connection.exec_driver_sql(statement)
 
 
+def _ensure_user_columns() -> None:
+    """Добавить колонку роли пользователя в уже существующую БД."""
+    if "user" not in inspect(engine).get_table_names():
+        return
+    existing = {column["name"] for column in inspect(engine).get_columns("user")}
+    if "role" not in existing:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE user ADD COLUMN role VARCHAR DEFAULT 'user'"
+            )
+
+
 def create_db_and_tables() -> None:
     """Создать таблицы при первом запуске и обновить структуру документа."""
     SQLModel.metadata.create_all(engine)
     _ensure_document_columns()
+    _ensure_user_columns()
 
 
 def get_session():

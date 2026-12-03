@@ -15,7 +15,13 @@ from ..database import get_session
 from ..document_types import DOCUMENT_TYPES
 from ..field_schema import OTHER_TAB_KEY, TAB_BY_KEY
 from ..models import Deal, Document, User, utcnow
-from ..schemas import ChecklistRead, DocumentRead, DocumentTextRead, DocumentTypeUpdate
+from ..schemas import (
+    ChecklistRead,
+    DocumentRead,
+    DocumentTabUpdate,
+    DocumentTextRead,
+    DocumentTypeUpdate,
+)
 from ..services import classifier, deal_fields, field_checklist, ocr
 
 logger = logging.getLogger(__name__)
@@ -49,9 +55,9 @@ def _get_deal_for_read(deal_id: int, current_user: User, session: Session) -> De
 
 
 def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
-    """Изменить сделку может только её владелец."""
+    """Изменить сделку может её владелец или администратор."""
     deal = _find_deal(deal_id, session)
-    if deal.owner_id != current_user.id:
+    if deal.owner_id != current_user.id and current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет прав доступа к сделке",
@@ -98,7 +104,7 @@ def _get_owned_document(
     current_user: User,
     session: Session,
 ) -> Document:
-    """Изменить документ может только владелец сделки."""
+    """Изменить документ может владелец сделки или администратор."""
     document = _find_document(document_id, session)
     _get_owned_deal(document.deal_id, current_user, session)
     return document
@@ -321,6 +327,38 @@ def update_document_type(
     session.add(document)
     session.commit()
     session.refresh(document)
+    return document
+
+
+@router.patch("/documents/{document_id}/tab", response_model=DocumentRead)
+def update_document_tab(
+    document_id: int,
+    payload: DocumentTabUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> Document:
+    """Перенести документ в другой раздел и переизвлечь из него поля.
+
+    Значение 'other' означает «без раздела» (вкладка «Другое»). Перенос в
+    раздел запускает извлечение полей и дополняет раздел; ручные значения
+    полей при этом не перезаписываются.
+    """
+    document = _get_owned_document(document_id, current_user, session)
+    tab_key = _resolve_upload_tab(payload.tab)
+
+    document.tab_key = tab_key
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+
+    if tab_key:
+        try:
+            deal_fields.merge_document(session, document.deal_id, document, tab_key)
+        except Exception:
+            logger.exception(
+                "Не удалось извлечь поля из документа %s при переносе", document.id
+            )
+
     return document
 
 

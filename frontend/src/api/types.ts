@@ -4,7 +4,24 @@ export interface User {
   id: number
   email: string
   is_active: boolean
+  // Администратор может редактировать и удалять любые сделки и документы.
+  role: 'user' | 'admin'
   created_at: string
+}
+
+// Подсказка раздела по типу документа (совпадает с doc_routing.py).
+export const DOCUMENT_TYPE_TABS: Record<string, string> = {
+  СТС: 'vehicles',
+  ВУ: 'drivers',
+  Паспорт: 'drivers',
+  ДОПОГ: 'drivers',
+  Анкета: 'drivers',
+  ТТН: 'transportations',
+  CMR: 'transportations',
+  Счёт: 'cost',
+  Реквизиты: 'counterparties',
+  'Выписка ЕГРН': 'counterparties',
+  Уведомление: 'counterparties',
 }
 
 export interface Token {

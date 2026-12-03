@@ -51,6 +51,41 @@ export function applyDealFilters(
   })
 }
 
+// Фильтры в формате JSON для профиля пользователя.
+export interface SavedDealFilters {
+  query: string
+  mineOnly: boolean
+  openOnly: boolean
+  hiddenStatuses: string[]
+}
+
+// Преобразовать фильтры в сохраняемый вид.
+export function serializeDealFilters(filters: DealTableFilters): SavedDealFilters {
+  return {
+    query: filters.query,
+    mineOnly: filters.mineOnly,
+    openOnly: filters.openOnly,
+    hiddenStatuses: [...filters.hiddenStatuses],
+  }
+}
+
+// Восстановить фильтры из профиля; неизвестные поля заменяются значениями
+// по умолчанию, чтобы старые настройки не ломали страницу.
+export function parseDealFilters(raw: unknown): DealTableFilters {
+  const defaults = createDefaultDealFilters()
+  if (!raw || typeof raw !== 'object') return defaults
+  const data = raw as Partial<SavedDealFilters>
+  const hiddenStatuses = Array.isArray(data.hiddenStatuses)
+    ? data.hiddenStatuses.filter((value): value is string => typeof value === 'string')
+    : []
+  return {
+    query: typeof data.query === 'string' ? data.query : defaults.query,
+    mineOnly: typeof data.mineOnly === 'boolean' ? data.mineOnly : defaults.mineOnly,
+    openOnly: typeof data.openOnly === 'boolean' ? data.openOnly : defaults.openOnly,
+    hiddenStatuses: new Set(hiddenStatuses),
+  }
+}
+
 // Есть ли хотя бы один активный фильтр.
 export function hasActiveDealFilters(filters: DealTableFilters): boolean {
   return (

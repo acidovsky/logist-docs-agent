@@ -21,7 +21,18 @@ class User(SQLModel, table=True):
     email: str = Field(index=True, unique=True)
     hashed_password: str
     is_active: bool = True
+    # Роль: user | admin. Админ может редактировать и удалять любые документы
+    # и сделки, а также вручную проставлять типы и разделы документов.
+    role: str = "user"
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class UserSettings(SQLModel, table=True):
+    """Настройки отображения пользователя (фильтры, видимость колонок)."""
+
+    user_id: int = Field(primary_key=True, foreign_key="user.id")
+    data: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class Deal(SQLModel, table=True):

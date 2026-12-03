@@ -25,6 +25,9 @@ interface SmartDocumentsTableProps {
   loading?: boolean
   filters: SabyTableFilters
   onFiltersChange: (next: SabyTableFilters) => void
+  // Видимость колонок хранится на странице, чтобы сохранять её в профиле.
+  columnVisibility: VisibilityState
+  onColumnVisibilityChange: (next: VisibilityState) => void
   selectedId: string | null
   onSelect: (id: string | null) => void
   onOpen: (id: string) => void
@@ -166,17 +169,13 @@ export function SmartDocumentsTable({
   loading = false,
   filters,
   onFiltersChange,
+  columnVisibility,
+  onColumnVisibilityChange,
   selectedId,
   onSelect,
   onOpen,
 }: SmartDocumentsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'date', desc: true }])
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({
-    number: false,
-    party_inn: false,
-    type_name: false,
-    actions: false,
-  })
   const [filtersOpen, setFiltersOpen] = useState(false)
 
   const columns = useMemo(() => createColumns(onOpen, onSelect), [onOpen, onSelect])
@@ -190,7 +189,11 @@ export function SmartDocumentsTable({
     columns,
     state: { sorting, columnVisibility },
     onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
+    onColumnVisibilityChange: (updater) => {
+      const next =
+        typeof updater === 'function' ? updater(columnVisibility) : updater
+      onColumnVisibilityChange(next)
+    },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
   })
