@@ -16,10 +16,12 @@ from .routers import auth as auth_router
 from .routers import deals as deals_router
 from .routers import documents as documents_router
 from .routers import fields as fields_router
+from .routers import roles as roles_router
 from .routers import saby as saby_router
+from .routers import statuses as statuses_router
 from .routers import users as users_router
 from .services import field_checklist
-from .models import Deal, User, utcnow
+from .models import Deal, Role, Status, User, utcnow
 
 
 def _migrate_document_tab_key() -> None:
@@ -35,12 +37,17 @@ def _migrate_document_tab_key() -> None:
 def _normalize_deal_statuses() -> None:
     """Вернуть в открытые сделки, отмеченные комплектными без полей."""
     with Session(engine) as session:
+        open_status = session.exec(
+            select(Status).where(Status.code == "open")
+        ).first()
         deals = session.exec(
             select(Deal).where(Deal.status == "complete")
         ).all()
         for deal in deals:
             if field_checklist.get_checklist(session, deal.id).missing:
                 deal.status = "open"
+                if open_status is not None:
+                    deal.status_id = open_status.id
                 deal.updated_at = utcnow()
                 session.add(deal)
         session.commit()
@@ -53,11 +60,16 @@ def _ensure_admin_users() -> None:
     if not emails:
         return
     with Session(engine) as session:
+        admin_role = session.exec(
+            select(Role).where(Role.name == "admin")
+        ).first()
         users = session.exec(select(User).where(User.email.in_(emails))).all()
         for user in users:
             if user.role != "admin":
                 user.role = "admin"
-                session.add(user)
+            if admin_role is not None and user.role_id != admin_role.id:
+                user.role_id = admin_role.id
+            session.add(user)
         session.commit()
 
 
@@ -91,6 +103,8 @@ app.include_router(auth_router.router)
 app.include_router(deals_router.router)
 app.include_router(documents_router.router)
 app.include_router(fields_router.router)
+app.include_router(roles_router.router)
+app.include_router(statuses_router.router)
 app.include_router(saby_router.router)
 app.include_router(users_router.router)
 

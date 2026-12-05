@@ -22,7 +22,13 @@ from ..schemas import (
     DocumentTextRead,
     DocumentTypeUpdate,
 )
-from ..services import classifier, deal_fields, field_checklist, ocr
+from ..services import (
+    classifier,
+    deal_access,
+    deal_fields,
+    field_checklist,
+    ocr,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,31 +44,14 @@ ALLOWED_EXTENSIONS = {
 }
 
 
-def _find_deal(deal_id: int, session: Session) -> Deal:
-    """Найти сделку по идентификатору."""
-    deal = session.get(Deal, deal_id)
-    if deal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Deal not found",
-        )
-    return deal
-
-
 def _get_deal_for_read(deal_id: int, current_user: User, session: Session) -> Deal:
-    """Просмотр сделки доступен любому авторизованному пользователю."""
-    return _find_deal(deal_id, session)
+    """Просмотр сделки разрешает сервис доступа (матрица и участие)."""
+    return deal_access.require_view(deal_id, current_user, session)
 
 
 def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
-    """Изменить сделку может её владелец или администратор."""
-    deal = _find_deal(deal_id, session)
-    if deal.owner_id != current_user.id and current_user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
-        )
-    return deal
+    """Изменение сделки разрешает сервис доступа (владелец, назначенный, admin)."""
+    return deal_access.require_edit(deal_id, current_user, session)
 
 
 def _resolve_upload_tab(tab: str) -> str | None:
@@ -265,10 +254,19 @@ def list_document_states(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> dict[int, list[str]]:
-    """Вернуть наличные типы документов по всем сделкам."""
+    """Вернуть наличные типы документов по доступным сделкам."""
     states: dict[int, list[str]] = {}
+    visible_ids = {
+        deal.id
+        for deal in session.exec(select(Deal)).all()
+        if deal_access.get_permissions(current_user, deal, session).can_view
+    }
+    if not visible_ids:
+        return states
     rows = session.exec(
-        select(Document.deal_id, Document.doc_type)
+        select(Document.deal_id, Document.doc_type).where(
+            Document.deal_id.in_(visible_ids)
+        )
     ).all()
     for deal_id, doc_type in rows:
         if not doc_type:

@@ -11,20 +11,14 @@ from ..schemas import (
     FieldRowCreate,
     FieldValuePatch,
 )
-from ..services import deal_fields
+from ..services import deal_access, deal_fields
 
 router = APIRouter(prefix="/api/deals/{deal_id}/fields", tags=["fields"])
 
 
 def _get_deal_for_read(deal_id: int, current_user: User, session: Session) -> Deal:
-    """Просмотр полей доступен любому авторизованному пользователю."""
-    deal = session.get(Deal, deal_id)
-    if deal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Deal not found",
-        )
-    return deal
+    """Просмотр полей разрешает сервис доступа."""
+    return deal_access.require_view(deal_id, current_user, session)
 
 
 def _get_owned_deal(
@@ -32,14 +26,8 @@ def _get_owned_deal(
     current_user: User,
     session: Session,
 ) -> Deal:
-    """Изменить поля может только владелец сделки."""
-    deal = _get_deal_for_read(deal_id, current_user, session)
-    if deal.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
-        )
-    return deal
+    """Изменение полей разрешает сервис доступа (владелец, назначенный, admin)."""
+    return deal_access.require_edit(deal_id, current_user, session)
 
 
 def _response(deal_id: int, session: Session) -> DealFieldsRead:

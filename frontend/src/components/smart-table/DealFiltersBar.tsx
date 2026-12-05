@@ -8,12 +8,8 @@ import {
 interface DealFiltersBarProps {
   filters: DealTableFilters
   onFiltersChange: (next: DealTableFilters) => void
+  statusOptions: [string, string][]
 }
-
-const STATUS_OPTIONS: [string, string][] = [
-  ['open', 'Открыта'],
-  ['complete', 'Комплектная'],
-]
 
 // Переключатель «мои» / «открытые» в стиле фильтров смарт-таблицы.
 function ToggleFilter({
@@ -45,7 +41,11 @@ function ToggleFilter({
 }
 
 // Панель фильтров смарт-таблицы сделок.
-export function DealFiltersBar({ filters, onFiltersChange }: DealFiltersBarProps) {
+export function DealFiltersBar({
+  filters,
+  onFiltersChange,
+  statusOptions,
+}: DealFiltersBarProps) {
   const active = hasActiveDealFilters(filters)
 
   return (
@@ -54,7 +54,7 @@ export function DealFiltersBar({ filters, onFiltersChange }: DealFiltersBarProps
         <MultiSelect
           label="Статус"
           hint="Снимите галочку, чтобы скрыть статус"
-          options={STATUS_OPTIONS}
+          options={statusOptions}
           hidden={filters.hiddenStatuses}
           onChange={(next) => onFiltersChange({ ...filters, hiddenStatuses: next })}
         />

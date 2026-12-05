@@ -16,7 +16,7 @@ from ..schemas import (
     SabyImportRequest,
     SabyTypeRead,
 )
-from ..services import deal_fields, saby_import
+from ..services import deal_access, deal_fields, saby_import
 
 router = APIRouter(tags=["saby"])
 SabyError = saby_import.SabyError
@@ -27,16 +27,8 @@ def _get_owned_deal(
     current_user: User,
     session: Session,
 ) -> Deal:
-    """Изменить контрагентов может только владелец сделки."""
-    deal = session.get(Deal, deal_id)
-    if deal is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deal not found")
-    if deal.owner_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
-        )
-    return deal
+    """Импорт в сделку разрешён тем, кто может её редактировать."""
+    return deal_access.require_edit(deal_id, current_user, session)
 
 
 def _check_credentials() -> None:

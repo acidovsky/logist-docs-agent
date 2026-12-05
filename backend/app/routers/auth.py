@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 
 from ..auth import create_access_token, get_current_user, hash_password, verify_password
 from ..database import get_session
-from ..models import User
+from ..models import Role, User
 from ..schemas import Token, UserCreate, UserLogin, UserRead
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -29,6 +29,11 @@ def register(payload: UserCreate, session: Session = Depends(get_session)) -> Us
         email=payload.email,
         hashed_password=hash_password(payload.password),
     )
+    # Новый пользователь сразу получает базовую роль user, если она есть.
+    default_role = session.exec(select(Role).where(Role.name == "user")).first()
+    if default_role is not None:
+        user.role_id = default_role.id
+        user.role = default_role.name
     session.add(user)
     session.commit()
     session.refresh(user)

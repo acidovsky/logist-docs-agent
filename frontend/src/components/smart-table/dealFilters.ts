@@ -30,16 +30,19 @@ export function applyDealFilters(
   const query = filters.query.trim().toLowerCase()
 
   return deals.filter((deal) => {
-    if (filters.mineOnly && !deal.is_owner) return false
+    if (filters.mineOnly && !deal.is_owner && !deal.is_assigned) return false
     if (filters.openOnly && deal.status !== 'open') return false
-    if (filters.hiddenStatuses.has(deal.status)) return false
+    if (filters.hiddenStatuses.has(String(deal.status_id ?? deal.status))) {
+      return false
+    }
 
     if (query) {
       const haystack = [
         String(deal.id),
         deal.title,
         deal.owner_email,
-        getDealStatusLabel(deal.status),
+        deal.assigned_to_email,
+        deal.status_name || getDealStatusLabel(deal.status),
         ...SECTION_TABS.map((tab) => tab.label),
       ]
         .join(' ')

@@ -23,10 +23,98 @@ class UserRead(UserBase):
 
     id: int
     is_active: bool
+    role_id: Optional[int] = None
     role: str = "user"
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class UserOptionRead(BaseModel):
+    """Короткая карточка пользователя для назначения на сделку."""
+
+    id: int
+    email: str
+
+    model_config = {"from_attributes": True}
+
+
+class UserRoleUpdate(BaseModel):
+    """Смена роли пользователя администратором."""
+
+    role_id: int
+
+
+class RoleRead(BaseModel):
+    """Роль пользователя."""
+
+    id: int
+    name: str
+    description: str = ""
+    is_system: bool = False
+    is_active: bool = True
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class RoleCreate(BaseModel):
+    """Создание роли."""
+
+    name: str
+    description: str = ""
+
+
+class RoleUpdate(BaseModel):
+    """Частичное обновление роли."""
+
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class StatusRead(BaseModel):
+    """Статус сделки."""
+
+    id: int
+    name: str
+    code: Optional[str] = None
+    sort_order: int = 0
+    color: str = "#64748b"
+    is_active: bool = True
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class StatusCreate(BaseModel):
+    """Создание статуса."""
+
+    name: str
+    color: str = "#64748b"
+    sort_order: Optional[int] = None
+
+
+class StatusUpdate(BaseModel):
+    """Частичное обновление статуса."""
+
+    name: Optional[str] = None
+    color: Optional[str] = None
+    sort_order: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class RoleAccessItem(BaseModel):
+    """Одна ячейка матрицы «роль × статус»."""
+
+    status_id: int
+    can_view: bool = False
+    can_edit: bool = False
+
+
+class RoleAccessUpdate(BaseModel):
+    """Полная матрица доступа для одной роли."""
+
+    items: list[RoleAccessItem]
 
 
 class ChecklistRead(BaseModel):
@@ -54,7 +142,11 @@ class DealUpdate(BaseModel):
     """Частичное обновление сделки."""
 
     title: Optional[str] = None
+    # Устаревшее поле комплектности: open | complete.
     status: Optional[str] = None
+    status_id: Optional[int] = None
+    # None означает «снять назначение».
+    assigned_to_id: Optional[int] = None
 
 
 class DealRead(DealBase):
@@ -62,9 +154,17 @@ class DealRead(DealBase):
 
     id: int
     status: str
+    status_id: Optional[int] = None
+    status_name: str = ""
+    status_color: str = ""
     owner_id: int
     owner_email: str = ""
     is_owner: bool = True
+    assigned_to_id: Optional[int] = None
+    assigned_to_email: str = ""
+    is_assigned: bool = False
+    can_edit: bool = False
+    can_assign: bool = False
     checklist: ChecklistRead
     # Количество документов с типом «Другое» (как в таблице документов).
     other_count: int = 0

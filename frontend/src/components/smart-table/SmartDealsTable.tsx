@@ -133,19 +133,23 @@ function createColumns(
         </button>
       ),
     }),
-    columnHelper.accessor('status', {
+    columnHelper.accessor('status_name', {
       header: 'Статус',
       cell: (info) => {
-        const status = info.getValue()
+        const deal = info.row.original
+        const color =
+          deal.status_color || (deal.status === 'complete' ? '#16a34a' : '#f59e0b')
+        const label = deal.status_name || getDealStatusLabel(deal.status)
         return (
           <span
-            className={
-              status === 'complete'
-                ? 'st-state-bar st-state-bar--done'
-                : 'st-state-bar st-state-bar--progress'
-            }
+            className="st-state-bar"
+            style={{
+              borderColor: color,
+              backgroundColor: `${color}1a`,
+              color,
+            }}
           >
-            {getDealStatusLabel(status)}
+            {label}
           </span>
         )
       },
@@ -202,6 +206,18 @@ export function SmartDealsTable({
     () => applyDealFilters(deals, filters),
     [deals, filters],
   )
+  // Варианты фильтра по статусу собираются из загруженных сделок, чтобы
+  // кастомные статусы появлялись автоматически.
+  const statusOptions = useMemo(() => {
+    const options = new Map<string, string>()
+    for (const deal of deals) {
+      const key = String(deal.status_id ?? deal.status)
+      if (!options.has(key)) {
+        options.set(key, deal.status_name || getDealStatusLabel(deal.status))
+      }
+    }
+    return [...options.entries()]
+  }, [deals])
 
   const table = useReactTable({
     data: filteredDeals,
@@ -251,7 +267,11 @@ export function SmartDealsTable({
       </div>
 
       {filtersOpen && (
-        <DealFiltersBar filters={filters} onFiltersChange={onFiltersChange} />
+        <DealFiltersBar
+          filters={filters}
+          onFiltersChange={onFiltersChange}
+          statusOptions={statusOptions}
+        />
       )}
 
       {deals.length === 0 ? (

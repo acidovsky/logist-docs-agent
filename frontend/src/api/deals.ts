@@ -20,7 +20,12 @@ export interface DealCreate {
 // Поля для частичного обновления сделки.
 export interface DealUpdate {
   title?: string
+  // Канонический статус из справочника.
+  status_id?: number | null
+  // Устаревшее поле комплектности: open | complete.
   status?: DealStatus
+  // null снимает назначение.
+  assigned_to_id?: number | null
 }
 
 // Фильтры списка сделок.

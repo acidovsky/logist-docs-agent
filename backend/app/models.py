@@ -14,6 +14,40 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class Role(SQLModel, table=True):
+    """Роль пользователя. Стартовый набор: admin и user."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(index=True, unique=True)
+    description: str = ""
+    # Системные роли нельзя удалить и переименовать.
+    is_system: bool = False
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Status(SQLModel, table=True):
+    """Статус сделки. Один статус общий для всех сделок."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    # Технический код для системных статусов: open | complete.
+    code: Optional[str] = Field(default=None, unique=True)
+    sort_order: int = 0
+    color: str = "#64748b"
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RoleStatusAccess(SQLModel, table=True):
+    """Права роли на статус: просмотр и редактирование сделок."""
+
+    role_id: int = Field(primary_key=True, foreign_key="role.id")
+    status_id: int = Field(primary_key=True, foreign_key="status.id")
+    can_view: bool = False
+    can_edit: bool = False
+
+
 class User(SQLModel, table=True):
     """Пользователь сервиса."""
 
@@ -21,8 +55,9 @@ class User(SQLModel, table=True):
     email: str = Field(index=True, unique=True)
     hashed_password: str
     is_active: bool = True
-    # Роль: user | admin. Админ может редактировать и удалять любые документы
-    # и сделки, а также вручную проставлять типы и разделы документов.
+    # Ссылка на роль. Строка role остаётся зеркалом имени роли для
+    # совместимости со старыми проверками и ответами API.
+    role_id: Optional[int] = Field(default=None, foreign_key="role.id", index=True)
     role: str = "user"
     created_at: datetime = Field(default_factory=utcnow)
 
@@ -40,8 +75,15 @@ class Deal(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     title: str
-    status: str = "open"  # open | complete
+    # Техническое зеркало комплектности: open | complete. Нужно для чек-листа
+    # и старых фильтров; канонический статус хранится в status_id.
+    status: str = "open"
+    status_id: Optional[int] = Field(default=None, foreign_key="status.id", index=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
+    # Пользователь, которому назначена сделка. Назначать может владелец или админ.
+    assigned_to_id: Optional[int] = Field(
+        default=None, foreign_key="user.id", index=True
+    )
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(
         default_factory=utcnow,

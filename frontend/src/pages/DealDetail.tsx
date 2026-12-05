@@ -3,13 +3,14 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getErrorMessage } from '../api/client'
 import { getCurrentUser } from '../api/auth'
+import { listAssignableUsers } from '../api/users'
+import { listStatuses } from '../api/statuses'
 import DealFieldsPanel from '../components/DealFieldsPanel'
 import {
   FALLBACK_DOCUMENT_TYPES,
   formatConfidence,
   formatUploadedAt,
   getConfidenceClass,
-  getDealStatusClass,
   getDealStatusLabel,
   type DocumentItem,
 } from '../api/types'
@@ -58,6 +59,15 @@ export default function DealDetail() {
     queryKey: ['current-user'],
     queryFn: getCurrentUser,
     staleTime: 5 * 60 * 1000,
+  })
+  const statusesQuery = useQuery({
+    queryKey: ['statuses'],
+    queryFn: () => listStatuses(),
+  })
+  const assignableQuery = useQuery({
+    queryKey: ['assignable-users'],
+    queryFn: listAssignableUsers,
+    enabled: dealQuery.data?.can_assign ?? false,
   })
   const documentTypesQuery = useQuery({
     queryKey: ['document-types'],
@@ -127,7 +137,18 @@ export default function DealDetail() {
   }
 
   const statusMutation = useMutation({
-    mutationFn: () => updateDeal(id, { status: 'complete' }),
+    mutationFn: (statusId: number) => updateDeal(id, { status_id: statusId }),
+    onSuccess: () => {
+      setStatusError('')
+      queryClient.invalidateQueries({ queryKey: ['deal', id] })
+      queryClient.invalidateQueries({ queryKey: ['deals'] })
+    },
+    onError: (error: unknown) => setStatusError(getErrorMessage(error)),
+  })
+
+  const assignMutation = useMutation({
+    mutationFn: (userId: number | null) =>
+      updateDeal(id, { assigned_to_id: userId }),
     onSuccess: () => {
       setStatusError('')
       queryClient.invalidateQueries({ queryKey: ['deal', id] })
@@ -169,10 +190,17 @@ export default function DealDetail() {
     return <p className="text-red-600">{getErrorMessage(dealQuery.error)}</p>
   }
 
-  // Чужие сделки доступны только для просмотра, админ правит любые.
-  const isOwner = dealQuery.data?.is_owner ?? false
+  // Права приходят с сервера: владелец, назначенный, admin или матрица.
+  const deal = dealQuery.data
+  const canEdit = deal?.can_edit ?? false
+  const canAssign = deal?.can_assign ?? false
+  const isOwner = deal?.is_owner ?? false
   const isAdmin = userQuery.data?.role === 'admin'
-  const canEdit = isOwner || isAdmin
+  const canDelete = isOwner || isAdmin
+  const statuses = statusesQuery.data ?? []
+  const assignableUsers = assignableQuery.data ?? []
+  const statusColor = deal?.status_color || '#64748b'
+  const statusName = deal?.status_name || getDealStatusLabel(deal?.status ?? 'open')
 
   return (
     <section className="space-y-6">
@@ -181,26 +209,79 @@ export default function DealDetail() {
           ← К списку сделок
         </Link>
         <div className="mt-2 flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-semibold">{dealQuery.data?.title}</h1>
-          <span className={getDealStatusClass(dealQuery.data?.status ?? 'open')}>
-            {getDealStatusLabel(dealQuery.data?.status ?? 'open')}
+          <h1 className="text-2xl font-semibold">{deal?.title}</h1>
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium"
+            style={{
+              borderColor: statusColor,
+              backgroundColor: `${statusColor}1a`,
+              color: statusColor,
+            }}
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: statusColor }}
+              aria-hidden="true"
+            />
+            {statusName}
           </span>
         </div>
-        {canEdit && dealQuery.data?.status === 'open' && (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => statusMutation.mutate()}
-              disabled={statusMutation.isPending || !canComplete}
-              title={
-                canComplete
-                  ? undefined
-                  : `Не хватает заполненных разделов: ${missingSections.join(', ') || 'проверьте поля'}`
+
+        <div className="mt-3 flex flex-wrap items-end gap-4">
+          <label className="flex flex-col gap-1 text-xs text-slate-600">
+            Статус
+            <select
+              value={deal?.status_id ?? ''}
+              disabled={!canEdit || statusMutation.isPending || statuses.length === 0}
+              onChange={(event) =>
+                statusMutation.mutate(Number(event.target.value))
               }
-              className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-50"
             >
-              Отметить как комплектную
-            </button>
+              {deal?.status_id == null && <option value="">—</option>}
+              {statuses.map((status) => (
+                <option
+                  key={status.id}
+                  value={status.id}
+                  disabled={status.code === 'complete' && !canComplete}
+                >
+                  {status.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {canAssign ? (
+            <label className="flex flex-col gap-1 text-xs text-slate-600">
+              Назначена
+              <select
+                value={deal?.assigned_to_id ?? ''}
+                disabled={assignMutation.isPending}
+                onChange={(event) =>
+                  assignMutation.mutate(
+                    event.target.value ? Number(event.target.value) : null,
+                  )
+                }
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-50"
+              >
+                <option value="">Не назначена</option>
+                {assignableUsers.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.email}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="text-xs text-slate-600">
+              Назначена:{' '}
+              <span className="font-medium text-slate-800">
+                {deal?.assigned_to_email || 'не назначена'}
+              </span>
+            </p>
+          )}
+
+          {canEdit && (
             <button
               type="button"
               onClick={() => void exportChecklist()}
@@ -208,8 +289,9 @@ export default function DealDetail() {
             >
               Экспорт в CSV
             </button>
-          </div>
-        )}
+          )}
+        </div>
+
         {canEdit && checklistQuery.data && !canComplete && (
           <p className="mt-1 text-xs text-slate-500">
             Не хватает заполненных разделов: {missingSections.join(', ')}
@@ -218,7 +300,7 @@ export default function DealDetail() {
         {statusError && (
           <p className="mt-1 text-sm text-red-600">{statusError}</p>
         )}
-        {canEdit && (
+        {canDelete && (
           <div className="mt-3 flex justify-end">
             <button
               type="button"
@@ -232,7 +314,7 @@ export default function DealDetail() {
         )}
         {!canEdit && (
           <p className="mt-3 text-sm text-slate-500">
-            Сделка создана другим пользователем — доступна только для просмотра.
+            Сделка доступна только для просмотра.
           </p>
         )}
       </div>

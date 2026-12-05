@@ -3,29 +3,25 @@
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlmodel import Session, func, select
+from sqlmodel import Session, func, or_, select
 
 from ..auth import get_current_user
 from ..database import get_session
 from ..field_schema import OTHER_TAB_KEY
-from ..models import Deal, DealFields, Document, User, utcnow
+from ..models import (
+    Deal,
+    DealFields,
+    Document,
+    Status as DealStatus,
+    User,
+    utcnow,
+)
 from ..schemas import DealCreate, DealRead, DealUpdate
-from ..services import deal_fields, field_checklist
+from ..services import deal_access, deal_fields, field_checklist
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
 
 ALLOWED_STATUSES = {"open", "complete"}
-
-
-def _get_deal(deal_id: int, session: Session) -> Deal:
-    """Найти сделку по идентификатору."""
-    deal = session.get(Deal, deal_id)
-    if deal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Deal not found",
-        )
-    return deal
 
 
 def _get_deal_for_read(
@@ -33,8 +29,8 @@ def _get_deal_for_read(
     current_user: User,
     session: Session,
 ) -> Deal:
-    """Любая авторизованная сделка доступна для просмотра."""
-    return _get_deal(deal_id, session)
+    """Сделка доступна, если разрешает матрица или пользователь её участник."""
+    return deal_access.require_view(deal_id, current_user, session)
 
 
 def _get_owned_deal(
@@ -42,14 +38,27 @@ def _get_owned_deal(
     current_user: User,
     session: Session,
 ) -> Deal:
-    """Изменить сделку может её владелец или администратор."""
-    deal = _get_deal(deal_id, session)
-    if deal.owner_id != current_user.id and current_user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
-        )
-    return deal
+    """Изменять сделку могут владелец, назначенный, admin или матрица."""
+    return deal_access.require_edit(deal_id, current_user, session)
+
+
+def _default_status(session: Session) -> DealStatus | None:
+    """Статус для новой сделки: системная «Открыта», иначе первый активный."""
+    opened = session.exec(
+        select(DealStatus).where(DealStatus.code == "open")
+    ).first()
+    if opened is not None:
+        return opened
+    return session.exec(
+        select(DealStatus)
+        .where(DealStatus.is_active == True)  # noqa: E712
+        .order_by(DealStatus.sort_order, DealStatus.id)
+    ).first()
+
+
+def _status_by_code(code: str, session: Session) -> DealStatus | None:
+    """Найти системный статус по техническому коду."""
+    return session.exec(select(DealStatus).where(DealStatus.code == code)).first()
 
 
 def _other_document_count(deal_id: int, session: Session) -> int:
@@ -81,15 +90,44 @@ def _documents_by_tab(deal_id: int, session: Session) -> dict[str, list[str]]:
 
 
 def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
-    """Добавить в ответ данные о владельце и правах текущего пользователя."""
+    """Добавить в ответ данные о владельце, статусе и правах пользователя."""
     owner = session.get(User, deal.owner_id)
+    assigned = (
+        session.get(User, deal.assigned_to_id)
+        if deal.assigned_to_id is not None
+        else None
+    )
+    status_row = (
+        session.get(DealStatus, deal.status_id)
+        if deal.status_id is not None
+        else None
+    )
+    if status_row is None:
+        # Совместимость со старыми записями и сделками без статуса.
+        status_row = _status_by_code(deal.status or "open", session)
+    if status_row is not None:
+        status_name = status_row.name
+        status_color = status_row.color
+    else:
+        status_name = "Комплектная" if deal.status == "complete" else "Открыта"
+        status_color = "#16a34a" if deal.status == "complete" else "#f59e0b"
+
+    permissions = deal_access.get_permissions(current_user, deal, session)
     return DealRead(
         id=deal.id,
         title=deal.title,
         status=deal.status,
+        status_id=status_row.id if status_row is not None else deal.status_id,
+        status_name=status_name,
+        status_color=status_color,
         owner_id=deal.owner_id,
         owner_email=owner.email if owner else "",
         is_owner=deal.owner_id == current_user.id,
+        assigned_to_id=deal.assigned_to_id,
+        assigned_to_email=assigned.email if assigned else "",
+        is_assigned=deal.assigned_to_id == current_user.id,
+        can_edit=permissions.can_edit,
+        can_assign=permissions.can_assign,
         checklist=field_checklist.get_checklist(session, deal.id),
         other_count=_other_document_count(deal.id, session),
         tab_counts=deal_fields.get_tab_counts(session, deal.id),
@@ -106,16 +144,27 @@ def list_deals(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> list[DealRead]:
-    """Список сделок с фильтрами «мои» и «открытые»."""
+    """Список сделок с фильтрами «мои/назначенные» и «открытые»."""
     statement = select(Deal)
     if mine:
-        statement = statement.where(Deal.owner_id == current_user.id)
+        statement = statement.where(
+            or_(
+                Deal.owner_id == current_user.id,
+                Deal.assigned_to_id == current_user.id,
+            )
+        )
     if open:
         statement = statement.where(Deal.status == "open")
     statement = statement.order_by(Deal.created_at.desc())
 
     deals = session.exec(statement).all()
-    return [_to_read(deal, current_user, session) for deal in deals]
+    # Матрица доступа проверяется отдельно: будущие роли могут скрывать статусы.
+    visible = [
+        deal
+        for deal in deals
+        if deal_access.get_permissions(current_user, deal, session).can_view
+    ]
+    return [_to_read(deal, current_user, session) for deal in visible]
 
 
 @router.post("", response_model=DealRead, status_code=status.HTTP_201_CREATED)
@@ -124,10 +173,13 @@ def create_deal(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> DealRead:
-    """Создать сделку."""
+    """Создать сделку в первом активном статусе."""
+    status_row = _default_status(session)
     deal = Deal(
         title=payload.title,
         owner_id=current_user.id,
+        status="open",
+        status_id=status_row.id if status_row is not None else None,
     )
     session.add(deal)
     session.commit()
@@ -153,19 +205,64 @@ def update_deal(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> DealRead:
-    """Обновить сделку может только владелец."""
+    """Обновить сделку, её статус или назначение."""
     deal = _get_owned_deal(deal_id, current_user, session)
     updates = payload.model_dump(exclude_unset=True)
 
-    if "status" in updates:
-        new_status = updates["status"]
+    # Назначение — отдельное право: только владелец сделки или admin.
+    if "assigned_to_id" in updates:
+        permissions = deal_access.get_permissions(current_user, deal, session)
+        if not permissions.can_assign:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Назначать сделку может только владелец или администратор",
+            )
+        assigned_to_id = updates.pop("assigned_to_id")
+        if assigned_to_id is not None:
+            target = session.get(User, assigned_to_id)
+            if target is None or not target.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Пользователь для назначения не найден или отключён",
+                )
+        deal.assigned_to_id = assigned_to_id
+
+    has_status_id = "status_id" in updates
+    has_legacy_status = "status" in updates
+    if has_status_id and has_legacy_status:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Передайте только status_id (поле status устарело)",
+        )
+
+    if has_status_id:
+        status_id = updates.pop("status_id")
+        status_row = (
+            session.get(DealStatus, status_id) if status_id is not None else None
+        )
+        if status_row is None or not status_row.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Статус не найден или отключён",
+            )
+        if status_row.code == "complete":
+            missing = field_checklist.get_checklist(session, deal.id).missing
+            if missing:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Не хватает заполненных разделов: " + ", ".join(missing),
+                )
+        deal.status_id = status_row.id
+        # Кастомные статусы не меняют технический флаг комплектности.
+        deal.status = "complete" if status_row.code == "complete" else "open"
+
+    if has_legacy_status:
+        new_status = updates.pop("status")
         if new_status not in ALLOWED_STATUSES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid status",
             )
-        # Комплектной можно отметить только сделку со всеми заполненными
-        # разделами по ключевым полям.
         if new_status == "complete":
             missing = field_checklist.get_checklist(session, deal.id).missing
             if missing:
@@ -173,9 +270,13 @@ def update_deal(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Не хватает заполненных разделов: " + ", ".join(missing),
                 )
+        status_row = _status_by_code(new_status, session)
+        deal.status = new_status
+        if status_row is not None:
+            deal.status_id = status_row.id
 
-    for field, value in updates.items():
-        setattr(deal, field, value)
+    if "title" in updates:
+        deal.title = updates["title"]
 
     deal.updated_at = utcnow()
     session.add(deal)
@@ -190,8 +291,8 @@ def delete_deal(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> dict[str, bool]:
-    """Удалить сделку может только владелец."""
-    deal = _get_owned_deal(deal_id, current_user, session)
+    """Удалить сделку может только владелец или администратор."""
+    deal = deal_access.require_delete(deal_id, current_user, session)
 
     # Удаляем документы вместе с файлами, чтобы после повторного создания
     # сделки с тем же id не оставались старые файлы и записи.

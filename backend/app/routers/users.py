@@ -1,13 +1,14 @@
-"""Роутер пользовательских настроек отображения."""
+"""Роутер пользователей, ролей и настроек отображения."""
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends
-from sqlmodel import Session
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+from sqlmodel import Session, func, select
 
-from ..auth import get_current_user
+from ..auth import get_current_user, require_admin
 from ..database import get_session
-from ..models import User, UserSettings, utcnow
+from ..models import Role, User, UserSettings, utcnow
+from ..schemas import UserOptionRead, UserRead, UserRoleUpdate
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -43,3 +44,78 @@ def save_my_settings(
     session.commit()
     session.refresh(record)
     return record.data
+
+
+@router.get("/assignable", response_model=list[UserOptionRead])
+def list_assignable_users(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[User]:
+    """Активные пользователи для выбора «Назначить сделку»."""
+    return list(
+        session.exec(
+            select(User)
+            .where(User.is_active == True)  # noqa: E712
+            .order_by(User.email)
+        ).all()
+    )
+
+
+@router.get("", response_model=list[UserRead])
+def list_users(
+    current_user: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> list[User]:
+    """Список всех пользователей для админ-панели."""
+    return list(session.exec(select(User).order_by(User.email)).all())
+
+
+@router.patch("/{user_id}/role", response_model=UserRead)
+def update_user_role(
+    user_id: int,
+    payload: UserRoleUpdate,
+    current_user: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> User:
+    """Сменить роль пользователя.
+
+    Нельзя снять роль admin с последнего активного администратора, иначе
+    в системе не останется того, кто может управлять ролями и статусами.
+    """
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    role = session.get(Role, payload.role_id)
+    if role is None or not role.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Роль не найдена или отключена",
+        )
+
+    admin_role = session.exec(select(Role).where(Role.name == "admin")).first()
+    if (
+        admin_role is not None
+        and user.role_id == admin_role.id
+        and role.id != admin_role.id
+    ):
+        admins_count = session.exec(
+            select(func.count(User.id)).where(
+                User.role_id == admin_role.id,
+                User.is_active == True,  # noqa: E712
+            )
+        ).one()
+        if admins_count <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Нельзя снять роль с последнего администратора",
+            )
+
+    user.role_id = role.id
+    user.role = role.name
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user

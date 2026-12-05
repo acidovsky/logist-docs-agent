@@ -57,11 +57,49 @@ def _ensure_user_columns() -> None:
             )
 
 
+def _ensure_role_status_columns() -> None:
+    """Добавить ссылки на роль и статус в уже существующие таблицы.
+
+    create_all не меняет готовые таблицы, поэтому новые колонки добавляем
+    вручную. SQLite не требует отдельной миграции внешних ключей.
+    """
+    tables = set(inspect(engine).get_table_names())
+    statements: list[str] = []
+
+    if "user" in tables:
+        existing = {column["name"] for column in inspect(engine).get_columns("user")}
+        if "role_id" not in existing:
+            statements.append("ALTER TABLE user ADD COLUMN role_id INTEGER")
+
+    if "deal" in tables:
+        existing = {column["name"] for column in inspect(engine).get_columns("deal")}
+        if "status_id" not in existing:
+            statements.append("ALTER TABLE deal ADD COLUMN status_id INTEGER")
+        if "assigned_to_id" not in existing:
+            statements.append("ALTER TABLE deal ADD COLUMN assigned_to_id INTEGER")
+
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.exec_driver_sql(statement)
+
+
+def _seed_roles_statuses() -> None:
+    """Заполнить стартовые роли, статусы и ссылки у старых записей."""
+    # Локальный импорт разрывает цикл database → services → models → database.
+    from .services.deal_access import seed_roles_statuses
+
+    with Session(engine) as session:
+        seed_roles_statuses(session)
+
+
 def create_db_and_tables() -> None:
-    """Создать таблицы при первом запуске и обновить структуру документа."""
+    """Создать таблицы при первом запуске и обновить структуру."""
     SQLModel.metadata.create_all(engine)
     _ensure_document_columns()
     _ensure_user_columns()
+    _ensure_role_status_columns()
+    _seed_roles_statuses()
 
 
 def get_session():

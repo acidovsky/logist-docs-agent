@@ -4,9 +4,37 @@ export interface User {
   id: number
   email: string
   is_active: boolean
-  // Администратор может редактировать и удалять любые сделки и документы.
-  role: 'user' | 'admin'
+  // Ссылка на роль и её имя-зеркало для совместимости.
+  role_id: number | null
+  role: string
   created_at: string
+}
+
+// Роль пользователя в админ-панели.
+export interface Role {
+  id: number
+  name: string
+  description: string
+  is_system: boolean
+  is_active: boolean
+  created_at: string
+}
+
+// Статус сделки, общий для всех сделок.
+export interface Status {
+  id: number
+  name: string
+  code: string | null
+  sort_order: number
+  color: string
+  is_active: boolean
+  created_at: string
+}
+
+// Короткая карточка пользователя для назначения на сделку.
+export interface AssignableUser {
+  id: number
+  email: string
 }
 
 // Подсказка раздела по типу документа (совпадает с doc_routing.py).
@@ -53,10 +81,20 @@ export interface Checklist {
 export interface Deal {
   id: number
   title: string
+  // Техническое зеркало комплектности: open | complete.
   status: DealStatus
+  status_id: number | null
+  status_name: string
+  status_color: string
   owner_id: number
   owner_email: string
   is_owner: boolean
+  assigned_to_id: number | null
+  assigned_to_email: string
+  is_assigned: boolean
+  // Права текущего пользователя, рассчитанные сервером.
+  can_edit: boolean
+  can_assign: boolean
   checklist: Checklist
   // Документы с типом «Другое» (как в таблице документов).
   other_count: number

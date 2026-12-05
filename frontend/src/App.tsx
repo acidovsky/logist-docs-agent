@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { getCurrentUser } from './api/auth'
 import { getToken, removeToken } from './api/client'
@@ -11,6 +11,8 @@ import DealDetail from './pages/DealDetail'
 import SabyDocuments from './pages/SabyDocuments'
 import SabyDocumentPage from './pages/SabyDocumentPage'
 import SabyStructure from './pages/SabyStructure'
+import Statuses from './pages/Statuses'
+import Users from './pages/Users'
 
 // Пункт верхнего меню с подсветкой активного раздела.
 function MenuLink({ to, children }: { to: string; children: string }) {
@@ -26,6 +28,23 @@ function MenuLink({ to, children }: { to: string; children: string }) {
       {children}
     </NavLink>
   )
+}
+
+// Пропускает только администраторов; остальных возвращает к сделкам.
+function AdminRoute() {
+  const userQuery = useQuery({
+    queryKey: ['current-user'],
+    queryFn: getCurrentUser,
+    staleTime: 5 * 60 * 1000,
+  })
+
+  if (userQuery.isLoading) {
+    return <p className="text-slate-600">Проверка прав…</p>
+  }
+  if (userQuery.data?.role !== 'admin') {
+    return <Navigate to="/deals" replace />
+  }
+  return <Outlet />
 }
 
 // Верхняя панель с навигацией и выходом из аккаунта.
@@ -69,6 +88,12 @@ function Navigation() {
             <MenuLink to="/deals">Сделки</MenuLink>
             <MenuLink to="/saby">Документы Saby</MenuLink>
             <MenuLink to="/saby/structure">Структура Saby</MenuLink>
+            {userQuery.data?.role === 'admin' && (
+              <>
+                <MenuLink to="/admin/users">Пользователи</MenuLink>
+                <MenuLink to="/admin/statuses">Статусы</MenuLink>
+              </>
+            )}
             <div className="relative ml-auto" ref={menuRef}>
               <button
                 type="button"
@@ -142,6 +167,10 @@ function App() {
               <Route path="/saby" element={<SabyDocuments />} />
               <Route path="/saby/documents/:documentId" element={<SabyDocumentPage />} />
               <Route path="/saby/structure" element={<SabyStructure />} />
+              <Route element={<AdminRoute />}>
+                <Route path="/admin/users" element={<Users />} />
+                <Route path="/admin/statuses" element={<Statuses />} />
+              </Route>
             </Route>
           </Routes>
         </main>
