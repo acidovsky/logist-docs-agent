@@ -18,11 +18,7 @@ import {
 import { FinancialChainProgress } from '../FinancialChain'
 import { ColumnConfig } from './ColumnConfig'
 import { DealFiltersBar } from './DealFiltersBar'
-import {
-  applyDealFilters,
-  hasActiveDealFilters,
-  type DealTableFilters,
-} from './dealFilters'
+import { applyDealFilters, type DealTableFilters } from './dealFilters'
 import './smart-table.css'
 
 interface SmartDealsTableProps {
@@ -201,7 +197,6 @@ export function SmartDealsTable({
   onOpenTab,
 }: SmartDealsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'created_at', desc: true }])
-  const [filtersOpen, setFiltersOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<number | null>(null)
 
   const columns = useMemo(
@@ -255,30 +250,16 @@ export function SmartDealsTable({
           onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
         />
         <ColumnConfig columns={table.getAllLeafColumns()} />
-        <button
-          type="button"
-          className={
-            hasActiveDealFilters(filters)
-              ? 'st-button st-button--active'
-              : 'st-button'
-          }
-          onClick={() => setFiltersOpen((value) => !value)}
-        >
-          {filtersOpen ? 'Скрыть фильтры' : 'Показать фильтры'}
-          {hasActiveDealFilters(filters) ? ' •' : ''}
-        </button>
         <span className="st-count">
           {filteredDeals.length} из {deals.length}
         </span>
       </div>
 
-      {filtersOpen && (
-        <DealFiltersBar
-          filters={filters}
-          onFiltersChange={onFiltersChange}
-          statusOptions={statusOptions}
-        />
-      )}
+      <DealFiltersBar
+        filters={filters}
+        onFiltersChange={onFiltersChange}
+        statusOptions={statusOptions}
+      />
 
       {deals.length === 0 ? (
         <div className="st-empty">Сделок нет.</div>
