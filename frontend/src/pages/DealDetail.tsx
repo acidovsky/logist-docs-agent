@@ -12,6 +12,7 @@ import {
   formatUploadedAt,
   getConfidenceClass,
   getDealStatusLabel,
+  SECTION_TABS,
   type DocumentItem,
 } from '../api/types'
 import {
@@ -24,6 +25,7 @@ import {
   getDocuments,
   openDocumentFile,
   updateDeal,
+  updateDocumentTab,
   updateDocumentType,
 } from '../api/deals'
 
@@ -99,6 +101,22 @@ export default function DealDetail() {
       docType: string
     }) => updateDocumentType(documentId, docType),
     onSuccess: refreshDealData,
+  })
+
+  // Перенос документа в раздел применяется сразу при выборе, без кнопки.
+  const tabMutation = useMutation({
+    mutationFn: ({
+      documentId,
+      tab,
+    }: {
+      documentId: number
+      tab: string
+    }) => updateDocumentTab(documentId, tab),
+    onSuccess: () => {
+      refreshDealData()
+      // Перенос заполняет поля раздела — обновляем и панель полей.
+      queryClient.invalidateQueries({ queryKey: ['deal-fields', id] })
+    },
   })
 
   // Удаление документа только после явного подтверждения пользователем.
@@ -322,15 +340,11 @@ export default function DealDetail() {
       <DealFieldsPanel
         dealId={id}
         readOnly={!canEdit}
-        documentTypes={documentTypes}
         documents={documentsQuery.data ?? []}
         onRefresh={refreshDealData}
-        onOpenDocument={(documentId) => void showSource(documentId)}
-        onShowOcr={showOcrText}
-        onDeleteDocument={handleDeleteDocument}
       />
 
-      {/* Общий список всех вложений свёрнут: документы раздела видны выше. */}
+      {/* Общий список всех вложений: здесь же меняются тип и раздел документа. */}
       <details className="rounded-lg border border-slate-200 bg-white p-6">
         <summary className="cursor-pointer text-lg font-semibold">
           Все документы сделки ({documentsQuery.data?.length ?? 0})
@@ -360,8 +374,27 @@ export default function DealDetail() {
                   className="border-b border-slate-100 last:border-0"
                 >
                   <td className="px-3 py-2 font-medium">{document.filename}</td>
-                  <td className="px-3 py-2 text-slate-600">
-                    {document.tab_key ? document.tab_label : 'Без раздела'}
+                  <td className="px-3 py-2">
+                    <select
+                      aria-label={`Раздел документа ${document.filename}`}
+                      value={document.tab_key ?? 'other'}
+                      disabled={!canEdit || tabMutation.isPending}
+                      onChange={(event) =>
+                        tabMutation.mutate({
+                          documentId: document.id,
+                          tab: event.target.value,
+                        })
+                      }
+                      title="Выберите раздел — документ переедет в него сразу"
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-sm disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
+                    >
+                      <option value="other">Без раздела</option>
+                      {SECTION_TABS.map((tab) => (
+                        <option key={tab.key} value={tab.key}>
+                          {tab.label}
+                        </option>
+                      ))}
+                    </select>
                   </td>
                   <td className="px-3 py-2">
                     <select
@@ -444,6 +477,11 @@ export default function DealDetail() {
       {typeMutation.isError && (
         <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           Не удалось изменить тип: {getErrorMessage(typeMutation.error)}
+        </p>
+      )}
+      {tabMutation.isError && (
+        <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          Не удалось изменить раздел: {getErrorMessage(tabMutation.error)}
         </p>
       )}
       {viewerError && (
