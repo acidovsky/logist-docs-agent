@@ -6,7 +6,6 @@ import { getCurrentUser } from '../api/auth'
 import { listAssignableUsers } from '../api/users'
 import { listStatuses } from '../api/statuses'
 import DealFieldsPanel from '../components/DealFieldsPanel'
-import { FinancialChain } from '../components/FinancialChain'
 import {
   FALLBACK_DOCUMENT_TYPES,
   formatConfidence,
@@ -318,20 +317,6 @@ export default function DealDetail() {
             Сделка доступна только для просмотра.
           </p>
         )}
-      </div>
-
-      <div className="rounded-lg border border-slate-200 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-800">
-            Финансовая цепочка
-          </h2>
-          <span className="text-xs text-slate-500">
-            Статусы обновляются автоматически по документам сделки
-          </span>
-        </div>
-        <div className="mt-3">
-          <FinancialChain steps={deal?.financial_chain ?? []} />
-        </div>
       </div>
 
       <DealFieldsPanel
