@@ -15,6 +15,7 @@ import {
   SECTION_TABS,
   type Deal,
 } from '../../api/types'
+import { FinancialChainProgress } from '../FinancialChain'
 import { ColumnConfig } from './ColumnConfig'
 import { DealFiltersBar } from './DealFiltersBar'
 import {
@@ -153,6 +154,11 @@ function createColumns(
           </span>
         )
       },
+    }),
+    columnHelper.accessor('financial_chain', {
+      header: 'Финансовая цепочка',
+      enableSorting: false,
+      cell: (info) => <FinancialChainProgress steps={info.getValue() ?? []} />,
     }),
     columnHelper.accessor('owner_email', {
       header: 'Владелец',

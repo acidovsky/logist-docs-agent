@@ -17,7 +17,7 @@ from ..models import (
     utcnow,
 )
 from ..schemas import DealCreate, DealRead, DealUpdate
-from ..services import deal_access, deal_fields, field_checklist
+from ..services import deal_access, deal_fields, field_checklist, financial_chain
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
 
@@ -129,6 +129,7 @@ def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
         can_edit=permissions.can_edit,
         can_assign=permissions.can_assign,
         checklist=field_checklist.get_checklist(session, deal.id),
+        financial_chain=financial_chain.build_chain(session, deal.id),
         other_count=_other_document_count(deal.id, session),
         tab_counts=deal_fields.get_tab_counts(session, deal.id),
         documents=_documents_by_tab(deal.id, session),

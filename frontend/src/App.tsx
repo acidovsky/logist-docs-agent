@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { getCurrentUser } from './api/auth'
 import { getToken, removeToken } from './api/client'
@@ -15,12 +15,29 @@ import Statuses from './pages/Statuses'
 import Users from './pages/Users'
 
 // Пункт верхнего меню с подсветкой активного раздела.
-function MenuLink({ to, children }: { to: string; children: string }) {
+// extraActivePaths нужен, когда у раздела есть вложенные страницы с другим
+// префиксом: «Документы Saby» должны оставаться активными в карточке документа.
+function MenuLink({
+  to,
+  children,
+  end = false,
+  extraActivePaths = [],
+}: {
+  to: string
+  children: string
+  end?: boolean
+  extraActivePaths?: string[]
+}) {
+  const { pathname } = useLocation()
+  const extraActive = extraActivePaths.some(
+    (path) => pathname === path || pathname.startsWith(`${path}/`),
+  )
   return (
     <NavLink
       to={to}
+      end={end}
       className={({ isActive }) =>
-        isActive
+        isActive || extraActive
           ? 'text-sm font-medium text-blue-700'
           : 'text-sm text-slate-600 hover:text-slate-900'
       }
@@ -50,9 +67,12 @@ function AdminRoute() {
 // Верхняя панель с навигацией и выходом из аккаунта.
 function Navigation() {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const authenticated = Boolean(getToken())
   const [menuOpen, setMenuOpen] = useState(false)
+  const [adminOpen, setAdminOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const adminRef = useRef<HTMLDivElement>(null)
   const userQuery = useQuery({
     queryKey: ['current-user'],
     queryFn: getCurrentUser,
@@ -72,6 +92,18 @@ function Navigation() {
     return () => document.removeEventListener('mousedown', handlePointerDown)
   }, [menuOpen])
 
+  // То же для выпадающего меню администратора.
+  useEffect(() => {
+    if (!adminOpen) return
+    function handlePointerDown(event: MouseEvent): void {
+      if (adminRef.current && !adminRef.current.contains(event.target as Node)) {
+        setAdminOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    return () => document.removeEventListener('mousedown', handlePointerDown)
+  }, [adminOpen])
+
   function handleLogout(): void {
     removeToken()
     navigate('/login')
@@ -86,13 +118,68 @@ function Navigation() {
         {authenticated ? (
           <>
             <MenuLink to="/deals">Сделки</MenuLink>
-            <MenuLink to="/saby">Документы Saby</MenuLink>
-            <MenuLink to="/saby/structure">Структура Saby</MenuLink>
+            <MenuLink
+              to="/saby"
+              end
+              extraActivePaths={['/saby/documents']}
+            >
+              Документы Saby
+            </MenuLink>
+            <MenuLink to="/saby/structure" end>
+              Структура Saby
+            </MenuLink>
             {userQuery.data?.role === 'admin' && (
-              <>
-                <MenuLink to="/admin/users">Пользователи</MenuLink>
-                <MenuLink to="/admin/statuses">Статусы</MenuLink>
-              </>
+              <div className="relative" ref={adminRef}>
+                <button
+                  type="button"
+                  onClick={() => setAdminOpen((value) => !value)}
+                  aria-expanded={adminOpen}
+                  aria-haspopup="menu"
+                  className={
+                    pathname.startsWith('/admin')
+                      ? 'flex items-center gap-1 text-sm font-medium text-blue-700'
+                      : 'flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900'
+                  }
+                >
+                  Администрирование
+                  <span aria-hidden="true">▾</span>
+                </button>
+                {adminOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 z-20 mt-2 w-56 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+                  >
+                    <NavLink
+                      to="/admin/users"
+                      role="menuitem"
+                      onClick={() => setAdminOpen(false)}
+                      className={({ isActive }) =>
+                        `block rounded px-3 py-2 text-sm ${
+                          isActive
+                            ? 'bg-blue-50 font-medium text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`
+                      }
+                    >
+                      Пользователи
+                    </NavLink>
+                    <NavLink
+                      to="/admin/statuses"
+                      role="menuitem"
+                      onClick={() => setAdminOpen(false)}
+                      className={({ isActive }) =>
+                        `block rounded px-3 py-2 text-sm ${
+                          isActive
+                            ? 'bg-blue-50 font-medium text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`
+                      }
+                    >
+                      Статусы
+                    </NavLink>
+                  </div>
+                )}
+              </div>
             )}
             <div className="relative ml-auto" ref={menuRef}>
               <button

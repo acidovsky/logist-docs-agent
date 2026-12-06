@@ -149,6 +149,17 @@ class DealUpdate(BaseModel):
     assigned_to_id: Optional[int] = None
 
 
+class FinancialChainStepRead(BaseModel):
+    """Один шаг финансовой цепочки сделки."""
+
+    key: str
+    label: str
+    # done — документ этого типа есть в сделке, pending — ещё нет.
+    status: str
+    count: int = 0
+    filenames: list[str] = []
+
+
 class DealRead(DealBase):
     """Ответ со сделкой."""
 
@@ -166,6 +177,8 @@ class DealRead(DealBase):
     can_edit: bool = False
     can_assign: bool = False
     checklist: ChecklistRead
+    # Автоматические статусы финансовой цепочки по документам сделки.
+    financial_chain: list[FinancialChainStepRead] = []
     # Количество документов с типом «Другое» (как в таблице документов).
     other_count: int = 0
     # Число записей со значениями по каждому разделу полей сделки.

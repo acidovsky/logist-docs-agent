@@ -78,6 +78,15 @@ export interface Checklist {
   missing_keys: string[]
 }
 
+// Шаг финансовой цепочки: заполняется автоматически по документам сделки.
+export interface FinancialChainStep {
+  key: string
+  label: string
+  status: 'done' | 'pending'
+  count: number
+  filenames: string[]
+}
+
 export interface Deal {
   id: number
   title: string
@@ -96,6 +105,8 @@ export interface Deal {
   can_edit: boolean
   can_assign: boolean
   checklist: Checklist
+  // Автоматические статусы финансовой цепочки по документам сделки.
+  financial_chain: FinancialChainStep[]
   // Документы с типом «Другое» (как в таблице документов).
   other_count: number
   // Число записей со значениями в каждом разделе полей.
@@ -128,6 +139,9 @@ export const FALLBACK_DOCUMENT_TYPES: string[] = [
   'ТТН',
   'CMR',
   'Счёт',
+  'УПД',
+  'Корректировка',
+  'Акт сверки',
   'Акт',
   'СТС',
   'Паспорт',
