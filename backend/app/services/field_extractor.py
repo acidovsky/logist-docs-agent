@@ -1,12 +1,15 @@
 """Извлечение полей сделки из распознанного текста документов через DeepSeek."""
 
+import copy
+import hashlib
 import json
 import logging
 import os
 import re
+import time
 from typing import Any
 
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 
 from ..field_schema import (
     FIELD_TABS,
@@ -17,11 +20,33 @@ from ..field_schema import (
     resolve_field,
     resolve_tab,
 )
+from .field_quality import sanitize_rows
 
 logger = logging.getLogger(__name__)
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_MODEL = "deepseek-chat"
+
+# Локальный резерв: если облачная модель недоступна (нет баланса, сети),
+# поля может извлечь модель в Ollama. По умолчанию резерв выключен: рабочая
+# модель — DeepSeek, а локальная включается переменной OLLAMA_ENABLED=1.
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:8b")
+OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "0").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+
+# Ответы кэшируются на время процесса: одинаковые тексты (копии документов
+# в тестовых сделках) не отправляются модели повторно.
+_EXTRACTION_CACHE: dict[str, dict[str, list[dict[str, dict[str, Any]]]]] = {}
+# Если облако ответило ошибкой доступа/баланса, не дёргаем его для каждого
+# документа подряд, но через несколько минут пробуем снова (баланс могли
+# пополнить без перезапуска сервера).
+_DEEPSEEK_PAUSE_SECONDS = 300
+_deepseek_unavailable_until = 0.0
 
 # Уточнения для полей, которые часто путаются при извлечении из сканов.
 TAB_HINTS = {
@@ -122,6 +147,14 @@ def _doc_type_hint(doc_type: str | None) -> str:
             "номера свидетельства и классов транспорта не выводи ИНН, паспорт "
             "или серию ВУ. Если ФИО нет — не создавай строку водителя.\n"
         )
+    normalized = (doc_type or "").casefold()
+    if "выписк" in normalized and ("егр" in normalized or "егрип" in normalized):
+        return (
+            "Для выписки из реестра (ЕГРН/ЕГРИП/ИНН): это данные конкретного "
+            "лица или ИП. Заполни «Контрагенты»: ФИО или название, ИНН, "
+            "ОГРН/ОГРНИП, адрес. Роль стороны в сделке не выдумывай, если её "
+            "нет в тексте. Фамилию пиши в виде «Фамилия Имя Отчество».\n"
+        )
     return ""
 
 
@@ -158,21 +191,93 @@ def _build_prompt(text: str, doc_type: str | None, tabs: list[dict]) -> str:
     )
 
 
+def _strip_code_fence(raw: str) -> str:
+    """Убрать markdown-обёртку вокруг JSON."""
+    text = raw.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    return text
+
+
+def _repair_json(raw: str) -> str:
+    """Достроить незакрытые скобки и кавычки в обрезанном ответе модели."""
+    text = _strip_code_fence(raw)
+    start = text.find("{")
+    if start < 0:
+        return text
+    text = text[start:]
+    # Модели иногда оставляют запятую перед закрывающей скобкой.
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+
+    out: list[str] = []
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for char in text:
+        out.append(char)
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            stack.append(char)
+        elif char == "}" and stack and stack[-1] == "{":
+            stack.pop()
+        elif char == "]" and stack and stack[-1] == "[":
+            stack.pop()
+
+    if in_string:
+        out.append('"')
+    for char in reversed(stack):
+        out.append("}" if char == "{" else "]")
+    return "".join(out)
+
+
+def _loads_json(raw: str) -> Any:
+    """Разобрать JSON, по возможности восстановив обрезанный ответ."""
+    text = _strip_code_fence(raw)
+    candidates = [text]
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        candidates.append(match.group(0))
+
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+
+    repaired = _repair_json(text)
+    try:
+        return json.loads(repaired)
+    except json.JSONDecodeError:
+        pass
+
+    # Если ответ оборвался посреди последней записи, отбрасываем её и
+    # закрываем оставшиеся скобки — лучше сохранить предыдущие строки.
+    trimmed = text.rstrip()
+    cut_at = max(trimmed.rfind("}"), trimmed.rfind("]"))
+    if cut_at > 0:
+        try:
+            return json.loads(_repair_json(trimmed[: cut_at + 1]))
+        except json.JSONDecodeError:
+            pass
+
+    raise ValueError("Не удалось распарсить JSON полей")
+
+
 def _parse_response(
     raw: str,
     allowed_keys: set[str] | None = None,
 ) -> dict[str, list[dict[str, dict[str, Any]]]]:
     """Разобрать и нормализовать ответ модели."""
-    data: Any = None
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if match:
-            try:
-                data = json.loads(match.group(0))
-            except json.JSONDecodeError:
-                data = None
+    data = _loads_json(raw)
 
     if not isinstance(data, dict):
         raise ValueError("Не удалось распарсить JSON полей")
@@ -290,6 +395,29 @@ def _format_dl(series: str, number: str) -> tuple[str, str] | None:
     return f"{all_digits[:2]} {all_digits[2:4]}", all_digits[4:10]
 
 
+_COUNTERPARTY_ID_LENGTHS = {
+    "контрагент_инн": {10, 12},
+    "контрагент_кпп": {9},
+    "контрагент_огрн_огрнип": {13, 15},
+}
+
+
+def _drop_invalid_counterparty_ids(row: dict[str, dict[str, Any]]) -> None:
+    """Убрать номера, которые модель перепутала с индексом или телефоном."""
+    for key, lengths in _COUNTERPARTY_ID_LENGTHS.items():
+        entry = row.get(key)
+        if not isinstance(entry, dict):
+            continue
+        digits = _digits(str(entry.get("value") or ""))
+        if digits and len(digits) not in lengths:
+            del row[key]
+    phone = row.get("контрагент_телефон")
+    if isinstance(phone, dict):
+        digits = _digits(str(phone.get("value") or ""))
+        if digits and len(digits) < 10:
+            del row["контрагент_телефон"]
+
+
 def _normalize_result(
     result: dict[str, list[dict[str, dict[str, Any]]]],
     ocr_text: str,
@@ -299,6 +427,8 @@ def _normalize_result(
     """Донастроить значения, которые модель регулярно записывает не так."""
     if "counterparties" in allowed_keys:
         _clean_roles(result)
+        for row in result.get("counterparties", []):
+            _drop_invalid_counterparty_ids(row)
 
     if "vehicles" in allowed_keys:
         for row in result.get("vehicles", []):
@@ -361,7 +491,33 @@ def _normalize_result(
                         "confidence": 0.7,
                     }
 
+    for key in list(result):
+        result[key] = sanitize_rows(key, result[key])
+        if not result[key]:
+            del result[key]
     return result
+
+
+def _call_model(provider: str, prompt: str) -> str:
+    """Отправить промпт в облачную или локальную модель."""
+    if provider == "deepseek":
+        client = _get_client()
+        model = DEEPSEEK_MODEL
+    else:
+        client = OpenAI(
+            api_key="ollama",
+            base_url=OLLAMA_BASE_URL,
+            timeout=300,
+        )
+        model = OLLAMA_MODEL
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,
+        max_tokens=3000,
+    )
+    return response.choices[0].message.content or ""
 
 
 def extract_fields(
@@ -372,6 +528,8 @@ def extract_fields(
     """Извлечь поля из текста документа.
 
     Если указан `tab_key`, модель видит и заполняет только этот раздел.
+    Сначала используется DeepSeek. Если включён локальный резерв
+    (``OLLAMA_ENABLED``) и облако недоступно — используется Ollama.
     При ошибке возвращается пустой набор полей.
     """
     if not ocr_text or not ocr_text.strip():
@@ -381,22 +539,36 @@ def extract_fields(
     tabs = [selected] if selected else FIELD_TABS
     allowed_keys = {tab["key"] for tab in tabs}
 
-    try:
-        client = _get_client()
-        response = client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": _build_prompt(ocr_text, doc_type, tabs),
-                }
-            ],
-            temperature=0,
-            max_tokens=3000,
-        )
-        raw = response.choices[0].message.content or ""
-        parsed = _parse_response(raw, allowed_keys)
-        return _normalize_result(parsed, ocr_text, allowed_keys, doc_type)
-    except Exception:
-        logger.exception("Ошибка извлечения полей из документа")
-        return {}
+    digest = hashlib.sha256(ocr_text.encode("utf-8")).hexdigest()
+    cache_key = f"{digest}:{doc_type or ''}:{tab_key or ''}"
+    cached = _EXTRACTION_CACHE.get(cache_key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+
+    global _deepseek_unavailable_until
+    prompt = _build_prompt(ocr_text, doc_type, tabs)
+    providers: list[str] = []
+    if time.monotonic() >= _deepseek_unavailable_until:
+        providers.append("deepseek")
+    if OLLAMA_ENABLED:
+        providers.append("ollama")
+
+    for provider in providers:
+        try:
+            raw = _call_model(provider, prompt)
+            parsed = _parse_response(raw, allowed_keys)
+            result = _normalize_result(parsed, ocr_text, allowed_keys, doc_type)
+            _EXTRACTION_CACHE[cache_key] = result
+            return copy.deepcopy(result)
+        except Exception as exc:
+            logger.warning(
+                "Не удалось извлечь поля через %s: %s", provider, exc
+            )
+            if provider == "deepseek" and isinstance(exc, APIStatusError):
+                if exc.status_code in {401, 402, 403}:
+                    # Нет доступа или баланса: пауза, чтобы не слать запросы
+                    # по каждому документу, но с возможностью восстановиться.
+                    _deepseek_unavailable_until = (
+                        time.monotonic() + _DEEPSEEK_PAUSE_SECONDS
+                    )
+    return {}

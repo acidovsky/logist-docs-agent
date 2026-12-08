@@ -37,8 +37,10 @@ const columnHelper = createColumnHelper<Deal>()
 
 const OTHER_TAB_KEY = 'other'
 
-// Колонка «Документы»: все разделы в виде батончиков, как у статусов.
-// Зелёные — есть документы (с числом), серые — документов нет.
+// Колонка «Разделы»: заполненные записи по разделам, как во вкладках
+// «Поля сделки» внутри карточки. Числа берём из tab_counts, а не из
+// количества документов: иначе бейдж показывает документ, которого нет
+// среди созданных записей.
 function DealDocumentsCell({
   deal,
   onOpenTab,
@@ -46,18 +48,20 @@ function DealDocumentsCell({
   deal: Deal
   onOpenTab: (tab: string) => void
 }) {
+  const counts = deal.tab_counts ?? {}
   const documents = deal.documents ?? {}
   const filled: { key: string; label: string; count: number }[] = []
   const empty: string[] = []
 
   for (const tab of SECTION_TABS) {
-    const count = (documents[tab.key] ?? []).length
+    const count = counts[tab.key] ?? 0
     if (count > 0) {
       filled.push({ key: tab.key, label: tab.label, count })
     } else {
       empty.push(tab.label)
     }
   }
+  // «Другое» — это документы без раздела, как и вкладка «Другое» в карточке.
   const otherCount = (documents[OTHER_TAB_KEY] ?? []).length
 
   if (filled.length === 0 && empty.length === 0 && otherCount === 0) {
@@ -71,7 +75,7 @@ function DealDocumentsCell({
           key={section.key}
           type="button"
           className="st-state-bar st-state-bar--done st-deal-pill"
-          title={`Открыть сделку на вкладке «${section.label}»`}
+          title={`Записей в разделе «${section.label}»: ${section.count}. Открыть сделку на этой вкладке`}
           onClick={(event) => {
             event.stopPropagation()
             onOpenTab(section.key)
@@ -174,7 +178,7 @@ function createColumns(
     }),
     columnHelper.display({
       id: 'documents',
-      header: 'Документы',
+      header: 'Разделы',
       cell: (info) => (
         <DealDocumentsCell
           deal={info.row.original}

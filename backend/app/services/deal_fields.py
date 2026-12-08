@@ -15,6 +15,7 @@ from ..field_schema import (
 )
 from ..models import DealFields, Document, utcnow
 from .field_extractor import extract_fields, is_legal_form
+from .field_quality import sanitize_rows
 
 
 def _empty_value() -> dict[str, Any]:
@@ -197,8 +198,15 @@ def _normalize_payload(payload: dict[str, Any], deal_id: int) -> dict[str, Any]:
                 entry = row.get("values", {}).get(_COUNTERPARTY_FIO)
                 if isinstance(entry, dict) and isinstance(entry.get("value"), str):
                     entry["value"] = normalize_person_name(entry["value"])
+        rows = sanitize_rows(tab["key"], rows)
+        if not rows:
+            rows = [_new_row(deal_id, placeholder=True)]
         identity_fn, id_order = TAB_IDENTITIES[tab["key"]]
         rows = _consolidate_entities(rows, identity_fn, id_order)
+        if tab["key"] == "drivers":
+            rows = _drop_unlabeled_drivers(rows)
+        if not rows:
+            rows = [_new_row(deal_id, placeholder=True)]
         tabs[tab["key"]] = rows
 
     # Роль контрагента — это его положение в сделке, а не форма регистрации.
@@ -903,6 +911,51 @@ def _find_row(rows: list[dict[str, Any]], row_id: str) -> Optional[dict[str, Any
     return None
 
 
+_LABEL_FIELDS = {
+    "counterparties": ("контрагент_название", "контрагент_фио"),
+    "drivers": ("Водитель_фио",),
+}
+
+
+def _row_label(tab_key: str, values: dict[str, Any]) -> str:
+    """Подпись записи (название контрагента или ФИО), если она есть."""
+    for key in _LABEL_FIELDS.get(tab_key, ()):
+        entry = values.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("value"), str):
+            label = _entity_name(entry["value"])
+            if label:
+                return label
+    return ""
+
+
+def _drop_unlabeled_drivers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Убрать OCR-записи водителей, у которых не распознано ФИО.
+
+    Паспорт без имени не позволяет понять, чей это номер. Если запись не
+    слилась с водителем, у которого есть ФИО, показывать её как отдельного
+    водителя нельзя. Ручные строки сохраняются.
+    """
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        values = row.get("values", {})
+        if (
+            row.get("placeholder")
+            or _row_label("drivers", values)
+            or any(
+                isinstance(entry, dict) and entry.get("source") == "manual"
+                for entry in values.values()
+            )
+        ):
+            result.append(row)
+            continue
+        if not any(
+            isinstance(entry, dict) and entry.get("source") == "ocr"
+            for entry in values.values()
+        ):
+            result.append(row)
+    return result
+
+
 def merge_document(
     session: Session,
     deal_id: int,
@@ -952,14 +1005,29 @@ def merge_document(
                 continue
 
             identity_value = cleaned.get(identity_field, {}).get("value")
+            incoming_label = _row_label(extracted_tab_key, cleaned)
             target = None
             if identity_value:
                 needle = identity_value.casefold()
                 for row in rows:
                     current = row["values"].get(identity_field, {}).get("value")
-                    if isinstance(current, str) and current.casefold() == needle:
-                        target = row
-                        break
+                    if not isinstance(current, str) or current.casefold() != needle:
+                        continue
+                    # Одинаковый номер при разных названиях/ФИО — это две
+                    # разные стороны договора, а не одна запись.
+                    current_label = _row_label(
+                        extracted_tab_key, row.get("values", {})
+                    )
+                    if (
+                        incoming_label
+                        and current_label
+                        and not _labels_match(
+                            {incoming_label}, {current_label}
+                        )
+                    ):
+                        continue
+                    target = row
+                    break
             if target is None:
                 target = _new_row(deal_id)
                 rows.append(target)
@@ -975,7 +1043,12 @@ def merge_document(
 
             for key, entry in cleaned.items():
                 existing = target["values"].get(key)
-                if isinstance(existing, dict) and existing.get("source") == "manual":
+                if isinstance(existing, dict) and (
+                    existing.get("source") == "manual"
+                    or existing.get("value")
+                ):
+                    # Не перезаписываем ручные и уже найденные значения:
+                    # локальная модель может распознать хуже, чем предыдущая.
                     continue
                 target["values"][key] = entry
 
