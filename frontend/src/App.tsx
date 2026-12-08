@@ -11,6 +11,7 @@ import DealDetail from './pages/DealDetail'
 import SabyDocuments from './pages/SabyDocuments'
 import SabyDocumentPage from './pages/SabyDocumentPage'
 import SabyStructure from './pages/SabyStructure'
+import Roles from './pages/Roles'
 import Statuses from './pages/Statuses'
 import Users from './pages/Users'
 
@@ -164,6 +165,20 @@ function Navigation() {
                       Пользователи
                     </NavLink>
                     <NavLink
+                      to="/admin/roles"
+                      role="menuitem"
+                      onClick={() => setAdminOpen(false)}
+                      className={({ isActive }) =>
+                        `block rounded px-3 py-2 text-sm ${
+                          isActive
+                            ? 'bg-blue-50 font-medium text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`
+                      }
+                    >
+                      Роли и доступ
+                    </NavLink>
+                    <NavLink
                       to="/admin/statuses"
                       role="menuitem"
                       onClick={() => setAdminOpen(false)}
@@ -256,6 +271,7 @@ function App() {
               <Route path="/saby/structure" element={<SabyStructure />} />
               <Route element={<AdminRoute />}>
                 <Route path="/admin/users" element={<Users />} />
+                <Route path="/admin/roles" element={<Roles />} />
                 <Route path="/admin/statuses" element={<Statuses />} />
               </Route>
             </Route>
