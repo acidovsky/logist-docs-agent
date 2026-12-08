@@ -103,7 +103,9 @@ def _ocr_image(image: Image.Image) -> str:
     полей, PSM 6/11/12, поворот и зеркало. Лучшим считается проход с
     высокой уверенностью и признаками документа, а не просто самый длинный.
     """
-    base = image.convert("RGB")
+    # Телефонные фото часто сохранены с поворотом в EXIF или сняты боком:
+    # без выравнивания Tesseract видит только мусор.
+    base = ImageOps.exif_transpose(image).convert("RGB")
     gray = ImageOps.grayscale(base)
     contrast = ImageOps.autocontrast(gray)
 
@@ -122,6 +124,11 @@ def _ocr_image(image: Image.Image) -> str:
     enlarged = binary[140].resize(
         (binary[140].width * 2, binary[140].height * 2)
     ).filter(ImageFilter.UnsharpMask(radius=2, percent=120, threshold=3))
+    # Крупное серое изображение без бинаризации: на цветных фото документов
+    # (СТС, паспорт) бинаризация часто съедает тонкий шрифт.
+    enlarged_gray = contrast.resize((contrast.width * 2, contrast.height * 2)).filter(
+        ImageFilter.UnsharpMask(radius=2, percent=120, threshold=3)
+    )
 
     variants = (
         ("base", base, None),
@@ -135,8 +142,20 @@ def _ocr_image(image: Image.Image) -> str:
         ("thr160_psm11", binary[160], "--psm 11"),
         ("up2x_psm6", enlarged, "--psm 6"),
         ("up2x_psm11", enlarged, "--psm 11"),
+        ("up2x_gray_psm6", enlarged_gray, "--psm 6"),
+        ("up2x_gray_psm11", enlarged_gray, "--psm 11"),
         ("psm6", base, "--psm 6"),
         ("psm11", base, "--psm 11"),
+        ("rot90", base.rotate(-90, expand=True), None),
+        ("rot270", base.rotate(90, expand=True), None),
+        ("rot90_psm6", base.rotate(-90, expand=True), "--psm 6"),
+        ("rot270_psm6", base.rotate(90, expand=True), "--psm 6"),
+        ("rot90_psm11", base.rotate(-90, expand=True), "--psm 11"),
+        ("rot270_psm11", base.rotate(90, expand=True), "--psm 11"),
+        ("up2x_gray_rot90_psm6", enlarged_gray.rotate(-90, expand=True), "--psm 6"),
+        ("up2x_gray_rot270_psm6", enlarged_gray.rotate(90, expand=True), "--psm 6"),
+        ("up2x_gray_rot90_psm11", enlarged_gray.rotate(-90, expand=True), "--psm 11"),
+        ("up2x_gray_rot270_psm11", enlarged_gray.rotate(90, expand=True), "--psm 11"),
         ("rot180", base.rotate(180, expand=True), None),
         ("mirror", ImageOps.mirror(base), None),
     )

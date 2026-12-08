@@ -47,9 +47,14 @@ export const DOCUMENT_TYPE_TABS: Record<string, string> = {
   ТТН: 'transportations',
   CMR: 'transportations',
   Счёт: 'cost',
+  УПД: 'cost',
+  Корректировка: 'cost',
+  'Акт сверки': 'cost',
+  Акт: 'cost',
   Реквизиты: 'counterparties',
   'Выписка ЕГРН': 'counterparties',
   Уведомление: 'counterparties',
+  'Коммерческое предложение': 'counterparties',
 }
 
 export interface Token {

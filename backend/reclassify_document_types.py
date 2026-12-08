@@ -116,6 +116,16 @@ def main() -> None:
                     use_llm=False,
                 )
                 new_type = result["type"]
+
+                # Контекст раздела — это догадка для неопознанных документов,
+                # а не повод перезаписывать уже определённый рабочий тип.
+                if (
+                    new_type != document.doc_type
+                    and document.doc_type not in (None, OTHER_TYPE)
+                    and result["source"] == "context"
+                ):
+                    new_type = document.doc_type
+
                 other_after += 1 if new_type == OTHER_TYPE else 0
 
                 if new_type != document.doc_type:
