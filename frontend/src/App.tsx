@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getCurrentUser } from './api/auth'
 import { getToken, removeToken } from './api/client'
 import ProtectedRoute from './components/ProtectedRoute'
+import AdminTestRun from './components/AdminTestRun'
 import Login from './pages/Login'
 import Register from './pages/Register'
 import Deals from './pages/Deals'
@@ -148,7 +149,7 @@ function Navigation() {
                 {adminOpen && (
                   <div
                     role="menu"
-                    className="absolute left-0 z-20 mt-2 w-56 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+                    className="absolute left-0 z-20 mt-2 w-72 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
                   >
                     <NavLink
                       to="/admin/users"
@@ -192,6 +193,7 @@ function Navigation() {
                     >
                       Статусы
                     </NavLink>
+                    <AdminTestRun />
                   </div>
                 )}
               </div>

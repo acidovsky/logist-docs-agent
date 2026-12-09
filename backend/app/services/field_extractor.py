@@ -125,6 +125,19 @@ def _get_client() -> OpenAI:
     return OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
 
 
+def deepseek_configured() -> bool:
+    """Задан ли ключ DeepSeek в окружении."""
+    return bool(os.getenv("DEEPSEEK_API_KEY"))
+
+
+def deepseek_retry_in() -> int:
+    """Сколько секунд осталось до следующей попытки DeepSeek.
+
+    Ноль означает, что облако не на паузе после ошибки доступа или баланса.
+    """
+    return max(0, int(round(_deepseek_unavailable_until - time.monotonic())))
+
+
 def _build_schema_description(tabs: list[dict]) -> str:
     """Описать переданные вкладки и поля для промпта."""
     lines: list[str] = []

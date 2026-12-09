@@ -370,3 +370,56 @@ class SabyDocumentDetailRead(BaseModel):
     party_name: str = ""
     party_inn: str = ""
     raw: dict
+
+
+class TestRunDealRead(BaseModel):
+    """Состояние обработки одной тестовой сделки."""
+
+    id: int
+    title: str
+    document_count: int = 0
+    state: str = "pending"
+    documents: Optional[int] = None
+    documents_failed: int = 0
+    type_changes: int = 0
+    restored_manual: int = 0
+    extracted_fields: int = 0
+    rolled_back: bool = False
+    before: dict[str, int] = {}
+    after: dict[str, int] = {}
+    error: Optional[str] = None
+
+
+class TestRunDeepSeekRead(BaseModel):
+    """Доступность модели извлечения полей."""
+
+    configured: bool = False
+    retry_in: int = 0
+    ollama_enabled: bool = False
+
+
+class TestRunJobRead(BaseModel):
+    """Состояние фонового тестового прогона."""
+
+    status: str = "idle"
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    total_deals: int = 0
+    processed_deals: int = 0
+    current_deal_id: Optional[int] = None
+    current_deal_title: str = ""
+    current_message: str = ""
+    current_stage: str = ""
+    current_document: Optional[str] = None
+    current_document_index: Optional[int] = None
+    current_document_total: Optional[int] = None
+    deals: list[TestRunDealRead] = []
+    error: Optional[str] = None
+
+
+class TestRunRead(BaseModel):
+    """Ответ страницы администрирования с прогоном."""
+
+    job: TestRunJobRead
+    targets: list[TestRunDealRead] = []
+    deepseek: TestRunDeepSeekRead

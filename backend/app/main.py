@@ -19,6 +19,7 @@ from .routers import fields as fields_router
 from .routers import roles as roles_router
 from .routers import saby as saby_router
 from .routers import statuses as statuses_router
+from .routers import test_run as test_run_router
 from .routers import users as users_router
 from .services import field_checklist
 from .models import Deal, Role, Status, User, utcnow
@@ -106,6 +107,7 @@ app.include_router(fields_router.router)
 app.include_router(roles_router.router)
 app.include_router(statuses_router.router)
 app.include_router(saby_router.router)
+app.include_router(test_run_router.router)
 app.include_router(users_router.router)
 
 
