@@ -402,15 +402,20 @@ export default function DealDetail() {
         )}
       </div>
 
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(360px,5fr)_7fr]">
-        {/* Главное рабочее место: документы слева, поля справа. */}
-        <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <DealFieldsPanel
+        dealId={id}
+        readOnly={!canEdit}
+        documents={documentsQuery.data ?? []}
+        onRefresh={refreshDealData}
+      />
+
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
           <h2 className="text-lg font-semibold">
             Документы ({documentsQuery.data?.length ?? 0})
           </h2>
           <p className="mt-1 text-sm text-slate-600">
             Нажмите на файл, чтобы посмотреть скан. Тип и раздел меняются
-            прямо в строке — поля справа подхватят изменения.
+            прямо в строке — поля выше подхватят изменения.
           </p>
         {documentsQuery.isLoading && (
           <p className="mt-2 text-slate-600">Загрузка…</p>
@@ -545,14 +550,6 @@ export default function DealDetail() {
           </table>
           </div>
         </section>
-
-        <DealFieldsPanel
-          dealId={id}
-          readOnly={!canEdit}
-          documents={documentsQuery.data ?? []}
-          onRefresh={refreshDealData}
-        />
-      </div>
 
       <TransportDocumentsPanel dealId={id} readOnly={!canEdit} />
 
