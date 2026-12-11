@@ -84,6 +84,52 @@ def _ensure_role_status_columns() -> None:
                 connection.exec_driver_sql(statement)
 
 
+def _ensure_deal_scenario_columns() -> None:
+    """Добавить поля сценария перевозки в уже существующую таблицу deal."""
+    if "deal" not in inspect(engine).get_table_names():
+        return
+    existing = {column["name"] for column in inspect(engine).get_columns("deal")}
+    statements: list[str] = []
+    if "carrier_type" not in existing:
+        statements.append(
+            "ALTER TABLE deal ADD COLUMN carrier_type VARCHAR DEFAULT 'own'"
+        )
+    if "has_expeditor" not in existing:
+        statements.append(
+            "ALTER TABLE deal ADD COLUMN has_expeditor BOOLEAN DEFAULT 0"
+        )
+    if "takes_ownership" not in existing:
+        statements.append(
+            "ALTER TABLE deal ADD COLUMN takes_ownership BOOLEAN DEFAULT 0"
+        )
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.exec_driver_sql(statement)
+
+
+def _ensure_transport_document_columns() -> None:
+    """Добавить поля QR из Saby и снимка полей в существующую таблицу."""
+    if "transportdocument" not in inspect(engine).get_table_names():
+        return
+    existing = {
+        column["name"] for column in inspect(engine).get_columns("transportdocument")
+    }
+    statements: list[str] = []
+    if "saby_qr_url" not in existing:
+        statements.append(
+            "ALTER TABLE transportdocument ADD COLUMN saby_qr_url VARCHAR DEFAULT ''"
+        )
+    if "payload" not in existing:
+        statements.append(
+            "ALTER TABLE transportdocument ADD COLUMN payload JSON DEFAULT '{}'"
+        )
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.exec_driver_sql(statement)
+
+
 def _seed_roles_statuses() -> None:
     """Заполнить стартовые роли, статусы и ссылки у старых записей."""
     # Локальный импорт разрывает цикл database → services → models → database.
@@ -99,6 +145,8 @@ def create_db_and_tables() -> None:
     _ensure_document_columns()
     _ensure_user_columns()
     _ensure_role_status_columns()
+    _ensure_deal_scenario_columns()
+    _ensure_transport_document_columns()
     _seed_roles_statuses()
 
 

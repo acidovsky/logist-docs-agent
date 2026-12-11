@@ -12,12 +12,15 @@ from ..models import (
     Deal,
     DealFields,
     Document,
+    RoutePoint,
     Status as DealStatus,
+    TimelineEvent,
+    TransportDocument,
     User,
     utcnow,
 )
 from ..schemas import DealCreate, DealRead, DealUpdate
-from ..services import deal_access, deal_fields, field_checklist, financial_chain
+from ..services import deal_access, deal_fields, field_checklist
 
 router = APIRouter(prefix="/api/deals", tags=["deals"])
 
@@ -109,7 +112,7 @@ def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
         status_name = status_row.name
         status_color = status_row.color
     else:
-        status_name = "Комплектная" if deal.status == "complete" else "Открыта"
+        status_name = "Завершено" if deal.status == "complete" else "Новый заказ"
         status_color = "#16a34a" if deal.status == "complete" else "#f59e0b"
 
     permissions = deal_access.get_permissions(current_user, deal, session)
@@ -128,8 +131,10 @@ def _to_read(deal: Deal, current_user: User, session: Session) -> DealRead:
         is_assigned=deal.assigned_to_id == current_user.id,
         can_edit=permissions.can_edit,
         can_assign=permissions.can_assign,
+        carrier_type=deal.carrier_type or "own",
+        has_expeditor=bool(deal.has_expeditor),
+        takes_ownership=bool(deal.takes_ownership),
         checklist=field_checklist.get_checklist(session, deal.id),
-        financial_chain=financial_chain.build_chain(session, deal.id),
         other_count=_other_document_count(deal.id, session),
         tab_counts=deal_fields.get_tab_counts(session, deal.id),
         documents=_documents_by_tab(deal.id, session),
@@ -181,6 +186,9 @@ def create_deal(
         owner_id=current_user.id,
         status="open",
         status_id=status_row.id if status_row is not None else None,
+        carrier_type=payload.carrier_type,
+        has_expeditor=payload.has_expeditor,
+        takes_ownership=payload.takes_ownership,
     )
     session.add(deal)
     session.commit()
@@ -279,6 +287,11 @@ def update_deal(
     if "title" in updates:
         deal.title = updates["title"]
 
+    # Сценарий перевозки влияет только на набор запрашиваемых документов.
+    for field in ("carrier_type", "has_expeditor", "takes_ownership"):
+        if field in updates and updates[field] is not None:
+            setattr(deal, field, updates[field])
+
     deal.updated_at = utcnow()
     session.add(deal)
     session.commit()
@@ -309,6 +322,11 @@ def delete_deal(
     fields = session.get(DealFields, deal_id)
     if fields is not None:
         session.delete(fields)
+    for model in (TransportDocument, RoutePoint, TimelineEvent):
+        for row in session.exec(
+            select(model).where(model.deal_id == deal_id)  # type: ignore[attr-defined]
+        ).all():
+            session.delete(row)
     session.delete(deal)
     session.commit()
 

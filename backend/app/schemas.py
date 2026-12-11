@@ -1,7 +1,7 @@
 """Pydantic-схемы запросов и ответов."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
@@ -133,13 +133,15 @@ class DealBase(BaseModel):
 
 
 class DealCreate(DealBase):
-    """Создание сделки."""
+    """Создание заказа."""
 
-    pass
+    carrier_type: Literal["own", "hired", "mixed"] = "own"
+    has_expeditor: bool = False
+    takes_ownership: bool = False
 
 
 class DealUpdate(BaseModel):
-    """Частичное обновление сделки."""
+    """Частичное обновление заказа."""
 
     title: Optional[str] = None
     # Устаревшее поле комплектности: open | complete.
@@ -147,17 +149,10 @@ class DealUpdate(BaseModel):
     status_id: Optional[int] = None
     # None означает «снять назначение».
     assigned_to_id: Optional[int] = None
-
-
-class FinancialChainStepRead(BaseModel):
-    """Один шаг финансовой цепочки сделки."""
-
-    key: str
-    label: str
-    # done — документ этого типа есть в сделке, pending — ещё нет.
-    status: str
-    count: int = 0
-    filenames: list[str] = []
+    # Сценарий перевозки (нужен только системе, не главному экрану).
+    carrier_type: Optional[Literal["own", "hired", "mixed"]] = None
+    has_expeditor: Optional[bool] = None
+    takes_ownership: Optional[bool] = None
 
 
 class DealRead(DealBase):
@@ -176,9 +171,11 @@ class DealRead(DealBase):
     is_assigned: bool = False
     can_edit: bool = False
     can_assign: bool = False
+    # Сценарий перевозки.
+    carrier_type: str = "own"
+    has_expeditor: bool = False
+    takes_ownership: bool = False
     checklist: ChecklistRead
-    # Автоматические статусы финансовой цепочки по документам сделки.
-    financial_chain: list[FinancialChainStepRead] = []
     # Количество документов с типом «Другое» (как в таблице документов).
     other_count: int = 0
     # Число записей со значениями по каждому разделу полей сделки.
@@ -423,3 +420,96 @@ class TestRunRead(BaseModel):
     job: TestRunJobRead
     targets: list[TestRunDealRead] = []
     deepseek: TestRunDeepSeekRead
+
+
+class ScenarioRead(BaseModel):
+    """Сценарий перевозки заказа и требуемый набор документов."""
+
+    deal_id: int
+    carrier_type: str = "own"
+    has_expeditor: bool = False
+    takes_ownership: bool = False
+    required_types: list[str] = []
+
+
+class RoutePointCreate(BaseModel):
+    """Пункт маршрута: загрузка или выгрузка."""
+
+    kind: Literal["load", "unload"] = "load"
+    address: str = ""
+    planned_at: Optional[datetime] = None
+    contact: str = ""
+    comment: str = ""
+    sort_order: int = 0
+
+
+class RoutePointRead(BaseModel):
+    """Ответ с пунктом маршрута."""
+
+    id: int
+    deal_id: int
+    kind: str = "load"
+    address: str = ""
+    planned_at: Optional[datetime] = None
+    contact: str = ""
+    comment: str = ""
+    sort_order: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class TransportDocumentCreate(BaseModel):
+    """Создание электронного транспортного документа."""
+
+    doc_type: Literal["EZZ", "EPL", "ETRN", "PE", "ER", "DO"]
+    route_point_id: Optional[int] = None
+    number: str = ""
+    carrier_driver_row_id: Optional[str] = None
+    carrier_name: str = ""
+    carrier_phone: str = ""
+
+
+class TransportDocumentRead(BaseModel):
+    """Ответ с электронным транспортным документом."""
+
+    id: int
+    deal_id: int
+    doc_type: str
+    status: str = "created"
+    route_point_id: Optional[int] = None
+    number: str = ""
+    saby_doc_id: Optional[str] = None
+    carrier_driver_row_id: Optional[str] = None
+    carrier_name: str = ""
+    carrier_phone: str = ""
+    saby_qr_url: str = ""
+    payload: dict = {}
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class TransportQrRead(BaseModel):
+    """QR перевозчика — только то, что прислал Saby; мы его не генерируем."""
+
+    available: bool = False
+    qr_url: str = ""
+    message: str = ""
+
+
+class TimelineEventRead(BaseModel):
+    """Событие таймлайна заказа."""
+
+    id: int
+    deal_id: int
+    transport_document_id: Optional[int] = None
+    event_type: str = ""
+    title: str = ""
+    description: str = ""
+    occurred_at: datetime
+    author_user_id: Optional[int] = None
+
+    model_config = {"from_attributes": True}

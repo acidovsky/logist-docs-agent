@@ -247,10 +247,10 @@ export default function DealFieldsPanel({
     <div className="rounded-lg border border-slate-200 bg-white p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Поля сделки</h2>
+          <h2 className="text-lg font-semibold">Поля заказа</h2>
           <p className="mt-1 text-sm text-slate-600">
             {readOnly
-              ? 'Чужая сделка доступна только для просмотра — поля нельзя редактировать.'
+              ? 'Заказ доступен только для просмотра — поля нельзя редактировать.'
               : 'Документы загружаются внутри выбранного раздела. Любое поле можно поправить вручную — после потери фокуса изменение сохранится.'}
           </p>
         </div>
@@ -438,7 +438,7 @@ export default function DealFieldsPanel({
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
                   Выберите контрагентов — их реквизиты попадут в раздел
-                  «Контрагенты» этой сделки. Вручную введённые поля не
+                  «Контрагенты» этого заказа. Вручную введённые поля не
                   перезаписываются.
                 </p>
               </div>

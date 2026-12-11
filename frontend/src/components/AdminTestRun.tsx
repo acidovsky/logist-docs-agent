@@ -20,8 +20,8 @@ function statusLine(state: TestRunState | undefined): string {
   if (job.status === 'done') {
     const errors = job.deals.filter((deal) => deal.state === 'error').length
     return errors
-      ? `Прогон завершён, сделок с ошибкой: ${errors}`
-      : `Прогон завершён: ${job.total_deals} сделок`
+      ? `Прогон завершён, заказов с ошибкой: ${errors}`
+      : `Прогон завершён: ${job.total_deals} заказов`
   }
   if (job.status === 'error') return job.error || 'Прогон остановлен'
   return 'Готов к запуску'
@@ -94,7 +94,7 @@ export default function AdminTestRun() {
     const count = deals.length || 13
     const documents = documentTotal ? ` (${documentTotal} документов)` : ''
     const confirmed = window.confirm(
-      `Переобработать ${count} тестовых сделок${documents}?\n\n` +
+      `Переобработать ${count} тестовых заказов${documents}?\n\n` +
         'Файлы и ручные значения сохранятся, но распознавание, типы и поля ' +
         'будут собраны заново.',
     )
@@ -114,8 +114,8 @@ export default function AdminTestRun() {
       </p>
       <p className="mt-1 text-xs text-slate-500">
         {deals.length
-          ? `${deals.length} сделок · ${documentTotal} документов`
-          : 'Тестовые сделки не найдены'}
+          ? `${deals.length} заказов · ${documentTotal} документов`
+          : 'Тестовые заказы не найдены'}
       </p>
 
       {job?.status === 'running' && (
@@ -156,7 +156,7 @@ export default function AdminTestRun() {
       {job?.status === 'done' && rolledBack > 0 && (
         <p className="mt-1 text-xs text-amber-700">
           Прежние поля сохранены из-за сбоя модели: {rolledBack}{' '}
-          {rolledBack === 1 ? 'сделка' : 'сделок'}
+          {rolledBack === 1 ? 'заказ' : 'заказов'}
         </p>
       )}
       {showResults && (

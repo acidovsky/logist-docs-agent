@@ -1,0 +1,169 @@
+import { client } from './client'
+import type { CarrierType } from './types'
+
+// Сценарий перевозки и требуемые типы документов.
+export interface ScenarioInfo {
+  deal_id: number
+  carrier_type: CarrierType
+  has_expeditor: boolean
+  takes_ownership: boolean
+  required_types: string[]
+}
+
+// Пункт маршрута заказа.
+export interface RoutePoint {
+  id: number
+  deal_id: number
+  kind: 'load' | 'unload'
+  address: string
+  planned_at: string | null
+  contact: string
+  comment: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+// Электронный транспортный документ (ЭЗЗ, ЭТрН, ПЭ, ЭР, ДО, путевой).
+export interface TransportDocumentItem {
+  id: number
+  deal_id: number
+  doc_type: string
+  status: string
+  route_point_id: number | null
+  number: string
+  saby_doc_id: string | null
+  carrier_driver_row_id: string | null
+  carrier_name: string
+  carrier_phone: string
+  // QR приходит готовым из Saby; локально мы его не генерируем.
+  saby_qr_url: string
+  payload: Record<string, unknown>
+  created_at: string
+  updated_at: string
+}
+
+// QR перевозчика из Saby (если Saby его ещё не прислал — available=false).
+export interface TransportQr {
+  available: boolean
+  qr_url: string
+  message: string
+}
+
+// Событие компактного таймлайна заказа.
+export interface TimelineEventItem {
+  id: number
+  deal_id: number
+  transport_document_id: number | null
+  event_type: string
+  title: string
+  description: string
+  occurred_at: string
+  author_user_id: number | null
+}
+
+export const TRANSPORT_DOC_LABELS: Record<string, string> = {
+  EZZ: 'Заказ-заявка (ЭЗЗ)',
+  EPL: 'Путевой лист',
+  ETRN: 'ЭТрН',
+  PE: 'Поручение экспедитору (ПЭ)',
+  ER: 'Экспедиторская расписка (ЭР)',
+  DO: 'Договор перевозки',
+}
+
+export const TRANSPORT_STATUS_LABELS: Record<string, string> = {
+  created: 'Создан',
+  sent_to_saby: 'Отправлен в Saby',
+  corrected: 'Скорректирован',
+}
+
+export async function getScenario(dealId: number): Promise<ScenarioInfo> {
+  const response = await client.get<ScenarioInfo>(`/deals/${dealId}/scenario`)
+  return response.data
+}
+
+export async function getRoutePoints(dealId: number): Promise<RoutePoint[]> {
+  const response = await client.get<RoutePoint[]>(`/deals/${dealId}/route-points`)
+  return response.data
+}
+
+export async function createRoutePoint(
+  dealId: number,
+  input: { kind: 'load' | 'unload'; address: string },
+): Promise<RoutePoint> {
+  const response = await client.post<RoutePoint>(
+    `/deals/${dealId}/route-points`,
+    input,
+  )
+  return response.data
+}
+
+export async function deleteRoutePoint(pointId: number): Promise<void> {
+  await client.delete(`/route-points/${pointId}`)
+}
+
+export async function getTransportDocuments(
+  dealId: number,
+): Promise<TransportDocumentItem[]> {
+  const response = await client.get<TransportDocumentItem[]>(
+    `/deals/${dealId}/transport-documents`,
+  )
+  return response.data
+}
+
+export async function createTransportDocument(
+  dealId: number,
+  docType: string,
+): Promise<TransportDocumentItem> {
+  const response = await client.post<TransportDocumentItem>(
+    `/deals/${dealId}/transport-documents`,
+    { doc_type: docType },
+  )
+  return response.data
+}
+
+// Сгенерировать ЭТрН из заполненных полей — отдельный на каждый пункт выгрузки.
+export async function generateEtrn(
+  dealId: number,
+): Promise<TransportDocumentItem[]> {
+  const response = await client.post<TransportDocumentItem[]>(
+    `/deals/${dealId}/transport-documents/generate-etrn`,
+  )
+  return response.data
+}
+
+// Заглушка отправки в Saby.
+export async function sendTransportToSaby(
+  documentId: number,
+): Promise<TransportDocumentItem> {
+  const response = await client.post<TransportDocumentItem>(
+    `/transport-documents/${documentId}/send-to-saby`,
+  )
+  return response.data
+}
+
+// Создать корректировку документа.
+export async function correctTransportDocument(
+  documentId: number,
+): Promise<TransportDocumentItem> {
+  const response = await client.post<TransportDocumentItem>(
+    `/transport-documents/${documentId}/correct`,
+  )
+  return response.data
+}
+
+export async function getTransportQr(documentId: number): Promise<TransportQr> {
+  const response = await client.get<TransportQr>(
+    `/transport-documents/${documentId}/qr`,
+  )
+  return response.data
+}
+
+export async function getTimelineEvents(
+  dealId: number,
+): Promise<TimelineEventItem[]> {
+  const response = await client.get<TimelineEventItem[]>(
+    `/deals/${dealId}/timeline-events`,
+  )
+  return response.data
+}

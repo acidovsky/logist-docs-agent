@@ -15,7 +15,6 @@ import {
   SECTION_TABS,
   type Deal,
 } from '../../api/types'
-import { FinancialChainProgress } from '../FinancialChain'
 import { ColumnConfig } from './ColumnConfig'
 import { DealFiltersBar } from './DealFiltersBar'
 import { applyDealFilters, type DealTableFilters } from './dealFilters'
@@ -75,7 +74,7 @@ function DealDocumentsCell({
           key={section.key}
           type="button"
           className="st-state-bar st-state-bar--done st-deal-pill"
-          title={`Записей в разделе «${section.label}»: ${section.count}. Открыть сделку на этой вкладке`}
+          title={`Записей в разделе «${section.label}»: ${section.count}. Открыть заказ на этой вкладке`}
           onClick={(event) => {
             event.stopPropagation()
             onOpenTab(section.key)
@@ -89,7 +88,7 @@ function DealDocumentsCell({
         <button
           type="button"
           className="st-state-bar st-state-bar--warm st-deal-pill"
-          title="Открыть сделку на вкладке «Другое»"
+          title="Открыть заказ на вкладке «Другое»"
           onClick={(event) => {
             event.stopPropagation()
             onOpenTab(OTHER_TAB_KEY)
@@ -155,11 +154,6 @@ function createColumns(
         )
       },
     }),
-    columnHelper.accessor('financial_chain', {
-      header: 'Финансовая цепочка',
-      enableSorting: false,
-      cell: (info) => <FinancialChainProgress steps={info.getValue() ?? []} />,
-    }),
     columnHelper.accessor('owner_email', {
       header: 'Владелец',
       cell: (info) => (
@@ -169,11 +163,11 @@ function createColumns(
       ),
     }),
     columnHelper.accessor('created_at', {
-      header: 'Создана',
+      header: 'Создан',
       cell: (info) => formatUploadedAt(info.getValue()),
     }),
     columnHelper.accessor('updated_at', {
-      header: 'Обновлена',
+      header: 'Обновлён',
       cell: (info) => formatUploadedAt(info.getValue()),
     }),
     columnHelper.display({
@@ -249,7 +243,7 @@ export function SmartDealsTable({
         <input
           type="search"
           className="st-input st-search"
-          placeholder="Поиск по сделкам…"
+          placeholder="Поиск по заказам…"
           value={filters.query}
           onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
         />
@@ -266,7 +260,7 @@ export function SmartDealsTable({
       />
 
       {deals.length === 0 ? (
-        <div className="st-empty">Сделок нет.</div>
+        <div className="st-empty">Заказов нет.</div>
       ) : filteredDeals.length === 0 ? (
         <div className="st-empty">Под текущие фильтры ничего не подходит.</div>
       ) : (

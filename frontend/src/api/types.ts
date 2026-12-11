@@ -83,14 +83,7 @@ export interface Checklist {
   missing_keys: string[]
 }
 
-// Шаг финансовой цепочки: заполняется автоматически по документам сделки.
-export interface FinancialChainStep {
-  key: string
-  label: string
-  status: 'done' | 'pending'
-  count: number
-  filenames: string[]
-}
+export type CarrierType = 'own' | 'hired' | 'mixed'
 
 export interface Deal {
   id: number
@@ -109,9 +102,11 @@ export interface Deal {
   // Права текущего пользователя, рассчитанные сервером.
   can_edit: boolean
   can_assign: boolean
+  // Сценарий перевозки: влияет только на набор запрашиваемых документов.
+  carrier_type: CarrierType
+  has_expeditor: boolean
+  takes_ownership: boolean
   checklist: Checklist
-  // Автоматические статусы финансовой цепочки по документам сделки.
-  financial_chain: FinancialChainStep[]
   // Документы с типом «Другое» (как в таблице документов).
   other_count: number
   // Число записей со значениями в каждом разделе полей.
@@ -192,7 +187,7 @@ export function formatUploadedAt(value: string): string {
 
 // Подпись и цвет статуса сделки, общие для списка и карточки.
 export function getDealStatusLabel(status: DealStatus): string {
-  return status === 'complete' ? 'Комплектная' : 'Открыта'
+  return status === 'complete' ? 'Завершено' : 'Новый заказ'
 }
 
 export function getDealStatusClass(status: DealStatus): string {

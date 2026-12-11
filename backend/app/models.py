@@ -84,10 +84,86 @@ class Deal(SQLModel, table=True):
     assigned_to_id: Optional[int] = Field(
         default=None, foreign_key="user.id", index=True
     )
+    # Сценарий перевозки: own | hired | mixed.
+    carrier_type: str = "own"
+    # Есть ли в сделке экспедитор (влияет на набор ПЭ/ЭР).
+    has_expeditor: bool = False
+    # Принимаем ли груз во владение.
+    takes_ownership: bool = False
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(
         default_factory=utcnow,
         sa_column_kwargs={"onupdate": utcnow},
+    )
+
+
+class RoutePoint(SQLModel, table=True):
+    """Пункт маршрута сделки: загрузка или выгрузка."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    deal_id: int = Field(foreign_key="deal.id", index=True)
+    # load | unload.
+    kind: str = "load"
+    address: str = ""
+    planned_at: Optional[datetime] = None
+    contact: str = ""
+    comment: str = ""
+    sort_order: int = 0
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column_kwargs={"onupdate": utcnow},
+    )
+
+
+class TransportDocument(SQLModel, table=True):
+    """Электронный транспортный документ сделки (ЭТрН, заявка, ДО и т.п.)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    deal_id: int = Field(foreign_key="deal.id", index=True)
+    # EZZ | EPL | ETRN | PE | ER | DO.
+    doc_type: str = Field(index=True)
+    # created | sent_to_saby | corrected.
+    status: str = "created"
+    # ЭТрН создаётся отдельно на каждый пункт выгрузки.
+    route_point_id: Optional[int] = Field(
+        default=None, foreign_key="routepoint.id", index=True
+    )
+    number: str = ""
+    saby_doc_id: Optional[str] = None
+    # Перевозчик из справочника водителей: id строки, ФИО и телефон.
+    carrier_driver_row_id: Optional[str] = None
+    carrier_name: str = ""
+    carrier_phone: str = ""
+    # QR перевозчика приходит готовым из Saby (ГИС ЭПД), мы его не генерируем.
+    saby_qr_url: str = ""
+    # Снимок полей заказа, из которых собран документ (для превью и аудита).
+    payload: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSON, nullable=False)
+    )
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column_kwargs={"onupdate": utcnow},
+    )
+
+
+class TimelineEvent(SQLModel, table=True):
+    """Событие таймлайна исполнения сделки."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    deal_id: int = Field(foreign_key="deal.id", index=True)
+    transport_document_id: Optional[int] = Field(
+        default=None, foreign_key="transportdocument.id", index=True
+    )
+    # Машинный код события: created | sent_to_saby | corrected | note.
+    event_type: str = ""
+    title: str = ""
+    description: str = ""
+    occurred_at: datetime = Field(default_factory=utcnow)
+    author_user_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    payload: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSON, nullable=False)
     )
 
 

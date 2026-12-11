@@ -60,7 +60,7 @@ export function DealFiltersBar({
         />
 
         <ToggleFilter
-          label="Мои сделки"
+          label="Мои заказы"
           checked={filters.mineOnly}
           onChange={(value) => onFiltersChange({ ...filters, mineOnly: value })}
         />

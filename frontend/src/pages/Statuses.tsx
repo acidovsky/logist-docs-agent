@@ -201,7 +201,7 @@ export default function Statuses() {
 
   function handleDelete(status: Status): void {
     const confirmed = window.confirm(
-      `Удалить статус «${status.name}»? Он станет недоступен для выбора, сделки сохранят его.`,
+      `Удалить статус «${status.name}»? Он станет недоступен для выбора, заказы сохранят его.`,
     )
     if (confirmed) deleteMutation.mutate(status.id)
   }

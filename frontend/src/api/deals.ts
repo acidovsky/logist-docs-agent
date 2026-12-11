@@ -12,12 +12,15 @@ import type {
   SabyTypeSummary,
 } from './types'
 
-// Поля для создания сделки.
+// Поля для создания заказа.
 export interface DealCreate {
   title: string
+  carrier_type?: 'own' | 'hired' | 'mixed'
+  has_expeditor?: boolean
+  takes_ownership?: boolean
 }
 
-// Поля для частичного обновления сделки.
+// Поля для частичного обновления заказа.
 export interface DealUpdate {
   title?: string
   // Канонический статус из справочника.
@@ -26,6 +29,10 @@ export interface DealUpdate {
   status?: DealStatus
   // null снимает назначение.
   assigned_to_id?: number | null
+  // Сценарий перевозки.
+  carrier_type?: 'own' | 'hired' | 'mixed'
+  has_expeditor?: boolean
+  takes_ownership?: boolean
 }
 
 // Фильтры списка сделок.
@@ -115,12 +122,18 @@ export async function getDocumentText(documentId: number): Promise<DocumentText>
 // Открыть исходный файл в новой вкладке. Токен передаётся заголовком,
 // поэтому обычная ссылка не подойдёт — качаем blob и открываем через объектный URL.
 export async function openDocumentFile(documentId: number): Promise<void> {
+  const objectUrl = await getDocumentFileUrl(documentId)
+  window.open(objectUrl, '_blank', 'noopener,noreferrer')
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+}
+
+// Скачать файл документа и вернуть объектный URL для встроенного просмотрщика.
+// Вызывающий код обязан отозвать URL после использования.
+export async function getDocumentFileUrl(documentId: number): Promise<string> {
   const response = await client.get<Blob>(`/documents/${documentId}/file`, {
     responseType: 'blob',
   })
-  const objectUrl = URL.createObjectURL(response.data)
-  window.open(objectUrl, '_blank', 'noopener,noreferrer')
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+  return URL.createObjectURL(response.data)
 }
 
 // Все допустимые типы документов (для ручной корректировки).

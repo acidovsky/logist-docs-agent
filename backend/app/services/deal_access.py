@@ -20,6 +20,23 @@ ADMIN_ROLE = "admin"
 DEFAULT_ROLE = "user"
 SYSTEM_STATUS_CODES = {"open", "complete"}
 
+# Воркфлоу Герца: код, название, порядок, цвет.
+# open — заказ создан (ЭЗЗ; при экспедиторе перед ним ПЭ/ЭР),
+# complete — финальное «Завершено» (код сохранён ради чек-листа).
+WORKFLOW_STATUSES: list[tuple[str, str, int, str]] = [
+    ("open", "Новый заказ", 10, "#f59e0b"),
+    ("expeditor_docs", "Поручение и расписка экспедитора", 20, "#0ea5e9"),
+    ("carrier_invited", "Перевозчик приглашён", 30, "#8b5cf6"),
+    ("carrier_confirmed", "Перевозчик подтвердил", 40, "#6366f1"),
+    ("approved", "Утверждено", 50, "#2563eb"),
+    ("cargo_sent", "Груз отправлен", 60, "#0891b2"),
+    ("cargo_accepted", "Груз принят перевозчиком", 70, "#059669"),
+    ("unloading", "Выгрузка и принятие груза", 80, "#65a30d"),
+    ("etrn_sent", "ЭТрН отправлен в Saby", 90, "#0d9488"),
+    ("complete", "Завершено", 100, "#16a34a"),
+]
+_LEGACY_STATUS_NAMES = {"open": "Открыта", "complete": "Комплектная"}
+
 
 @dataclass(frozen=True)
 class DealPermissions:
@@ -149,7 +166,7 @@ def require_view(deal_id: int, user: User, session: Session) -> Deal:
     if not get_permissions(user, deal, session).can_view:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
+            detail="Нет прав доступа к заказу",
         )
     return deal
 
@@ -160,7 +177,7 @@ def require_edit(deal_id: int, user: User, session: Session) -> Deal:
     if not get_permissions(user, deal, session).can_edit:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Нет прав доступа к сделке",
+            detail="Нет прав доступа к заказу",
         )
     return deal
 
@@ -171,7 +188,7 @@ def require_assign(deal_id: int, user: User, session: Session) -> Deal:
     if not get_permissions(user, deal, session).can_assign:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Назначать сделку может только владелец или администратор",
+            detail="Назначать заказ может только владелец или администратор",
         )
     return deal
 
@@ -182,7 +199,7 @@ def require_delete(deal_id: int, user: User, session: Session) -> Deal:
     if not (is_admin(user, session) or deal.owner_id == user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Удалять сделку может только владелец или администратор",
+            detail="Удалять заказ может только владелец или администратор",
         )
     return deal
 
@@ -218,7 +235,7 @@ def seed_roles_statuses(session: Session) -> None:
     }
     if "open" not in statuses:
         statuses["open"] = Status(
-            name="Открыта",
+            name="Новый заказ",
             code="open",
             sort_order=10,
             color="#f59e0b",
@@ -226,12 +243,28 @@ def seed_roles_statuses(session: Session) -> None:
         session.add(statuses["open"])
     if "complete" not in statuses:
         statuses["complete"] = Status(
-            name="Комплектная",
+            name="Завершено",
             code="complete",
-            sort_order=20,
+            sort_order=100,
             color="#16a34a",
         )
         session.add(statuses["complete"])
+
+    # Расширение воркфлоу: промежуточные статусы между ЭЗЗ и «Завершено».
+    # Порядок системных статусов приводим к схеме перевозки; названия
+    # старых системных статусов обновляем только если их не меняли вручную.
+    for code, name, sort_order, color in WORKFLOW_STATUSES:
+        row = statuses.get(code)
+        if row is None:
+            row = Status(name=name, code=code, sort_order=sort_order, color=color)
+            session.add(row)
+            statuses[code] = row
+            continue
+        if row.sort_order != sort_order:
+            row.sort_order = sort_order
+        if _LEGACY_STATUS_NAMES.get(code) == row.name:
+            row.name = name
+        session.add(row)
     session.commit()
 
     # Освежаем словари после commit — у новых записей появились id.

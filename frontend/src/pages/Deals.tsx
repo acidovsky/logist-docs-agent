@@ -108,7 +108,7 @@ export default function Deals() {
     <section>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">Сделки</h1>
+          <h1 className="text-2xl font-semibold">Заказы</h1>
           <p className="mt-1 text-sm text-slate-500">
             Поиск, сортировка, фильтры и настройка колонок.
           </p>
@@ -118,7 +118,7 @@ export default function Deals() {
           onClick={() => setShowForm(true)}
           className="rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
         >
-          Создать сделку
+          Создать заказ
         </button>
       </div>
 

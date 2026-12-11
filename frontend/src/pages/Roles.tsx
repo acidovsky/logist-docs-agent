@@ -179,7 +179,7 @@ function AccessMatrix({
         <div>
           <h2 className="text-lg font-semibold">Доступ роли «{role.name}»</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Матрица дополняет права владельца и назначенного по сделке.
+            Матрица дополняет права владельца и назначенного по заказу.
           </p>
         </div>
         <span className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-600">
@@ -189,7 +189,7 @@ function AccessMatrix({
 
       {isAdmin && (
         <p className="rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
-          Администратор обходит матрицу и всегда видит и редактирует все сделки.
+          Администратор обходит матрицу и всегда видит и редактирует все заказы.
         </p>
       )}
 
@@ -369,8 +369,8 @@ export default function Roles() {
         <h1 className="text-2xl font-semibold">Роли и доступ</h1>
         <p className="mt-1 text-sm text-slate-600">
           У каждого пользователя одна роль. Матрица «роль × статус» решает,
-          какие сделки роль видит и какие может редактировать. Владелец и
-          назначенный по сделке сохраняют доступ независимо от матрицы.
+          какие заказы роль видит и какие может редактировать. Владелец и
+          назначенный по заказу сохраняют доступ независимо от матрицы.
         </p>
       </div>
 
@@ -392,7 +392,7 @@ export default function Roles() {
           <input
             value={description}
             onChange={(event) => setDescription(event.target.value)}
-            placeholder="Например, диспетчер: видит сделки, меняет перевозки"
+            placeholder="Например, диспетчер: видит заказы, меняет перевозки"
             className="w-full rounded border border-slate-300 px-2 py-1 text-sm text-slate-900"
           />
         </label>

@@ -243,7 +243,7 @@ function DataFlow() {
   return (
     <Section
       title="4. Как данные Saby попадают в приложение"
-      subtitle="Документы превращаются в контрагентов сделки и в страницу «Документы Saby»."
+      subtitle="Документы превращаются в контрагентов заказа и в страницу «Документы Saby»."
     >
       <div className="grid gap-3 md:grid-cols-3">
         <Card>
@@ -268,7 +268,7 @@ function DataFlow() {
         <Card>
           <div className="text-xs font-medium uppercase text-slate-400">Frontend</div>
           <ul className="mt-2 space-y-1 text-sm text-slate-700">
-            <li>Карточка сделки → вкладка «Контрагенты» (источник: saby)</li>
+            <li>Карточка заказа → вкладка «Контрагенты» (источник: saby)</li>
             <li>Страница «Документы Saby» → карточка → PDF/XML</li>
           </ul>
         </Card>

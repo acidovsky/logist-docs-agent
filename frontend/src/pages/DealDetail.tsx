@@ -6,6 +6,8 @@ import { getCurrentUser } from '../api/auth'
 import { listAssignableUsers } from '../api/users'
 import { listStatuses } from '../api/statuses'
 import DealFieldsPanel from '../components/DealFieldsPanel'
+import DocumentViewer from '../components/DocumentViewer'
+import TransportDocumentsPanel from '../components/TransportDocumentsPanel'
 import {
   FALLBACK_DOCUMENT_TYPES,
   formatConfidence,
@@ -23,7 +25,6 @@ import {
   getDeal,
   getDocumentTypes,
   getDocuments,
-  openDocumentFile,
   updateDeal,
   updateDocumentTab,
   updateDocumentType,
@@ -41,6 +42,7 @@ export default function DealDetail() {
     null,
   )
   const [viewerError, setViewerError] = useState('')
+  const [viewerDocument, setViewerDocument] = useState<DocumentItem | null>(null)
 
   const dealQuery = useQuery({
     queryKey: ['deal', id],
@@ -137,16 +139,6 @@ export default function DealDetail() {
     }
   }
 
-  // Просмотр исходника: файл качается с токеном и открывается во вкладке.
-  async function showSource(documentId: number): Promise<void> {
-    setViewerError('')
-    try {
-      await openDocumentFile(documentId)
-    } catch (error) {
-      setViewerError(getErrorMessage(error))
-    }
-  }
-
   // Пустой OCR не требует запроса к API — показываем сообщение в строке.
   function showOcrText(document: DocumentItem): void {
     if (!document.ocr_text) return
@@ -175,7 +167,22 @@ export default function DealDetail() {
     onError: (error: unknown) => setStatusError(getErrorMessage(error)),
   })
 
-  // Удаление сделки доступно из карточки: у списка больше нет кнопки «Удалить».
+  // Сценарий нужен только системе: он определяет набор запрашиваемых документов.
+  const scenarioMutation = useMutation({
+    mutationFn: (input: {
+      carrier_type?: 'own' | 'hired' | 'mixed'
+      has_expeditor?: boolean
+      takes_ownership?: boolean
+    }) => updateDeal(id, input),
+    onSuccess: () => {
+      setStatusError('')
+      queryClient.invalidateQueries({ queryKey: ['deal', id] })
+      queryClient.invalidateQueries({ queryKey: ['scenario', id] })
+    },
+    onError: (error: unknown) => setStatusError(getErrorMessage(error)),
+  })
+
+  // Удаление заказа доступно из карточки: у списка больше нет кнопки «Удалить».
   const deleteDealMutation = useMutation({
     mutationFn: () => deleteDeal(id),
     onSuccess: () => {
@@ -186,7 +193,7 @@ export default function DealDetail() {
   })
 
   function handleDeleteDeal(): void {
-    if (!window.confirm('Удалить сделку и все её документы? Действие необратимо.')) {
+    if (!window.confirm('Удалить заказ и все его документы? Действие необратимо.')) {
       return
     }
     deleteDealMutation.mutate()
@@ -197,11 +204,11 @@ export default function DealDetail() {
   const canComplete = checklistQuery.data != null && missingSections.length === 0
 
   if (!enabled) {
-    return <p className="text-red-600">Неверный номер сделки.</p>
+    return <p className="text-red-600">Неверный номер заказа.</p>
   }
 
   if (dealQuery.isLoading) {
-    return <p className="text-slate-600">Загрузка сделки…</p>
+    return <p className="text-slate-600">Загрузка заказа…</p>
   }
 
   if (dealQuery.isError) {
@@ -224,7 +231,7 @@ export default function DealDetail() {
     <section className="space-y-6">
       <div>
         <Link to="/deals" className="text-sm text-blue-600 hover:underline">
-          ← К списку сделок
+          ← К списку заказов
         </Link>
         <div className="mt-2 flex items-center justify-between gap-4">
           <h1 className="text-2xl font-semibold">{deal?.title}</h1>
@@ -310,6 +317,64 @@ export default function DealDetail() {
           )}
         </div>
 
+        <details className="mt-3 rounded border border-slate-200 bg-white px-3 py-2">
+          <summary className="cursor-pointer text-sm font-medium text-slate-700">
+            Настройки перевозки
+            <span className="ml-2 text-xs font-normal text-slate-500">
+              свой/наёмный транспорт, экспедитор — влияет только на набор
+              запрашиваемых документов
+            </span>
+          </summary>
+          <div className="mt-2 flex flex-wrap items-end gap-4">
+            <label className="flex flex-col gap-1 text-xs text-slate-600">
+              Перевозка
+              <select
+                value={deal?.carrier_type ?? 'own'}
+                disabled={!canEdit || scenarioMutation.isPending}
+                onChange={(event) =>
+                  scenarioMutation.mutate({
+                    carrier_type: event.target.value as
+                      | 'own'
+                      | 'hired'
+                      | 'mixed',
+                  })
+                }
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-50"
+              >
+                <option value="own">Свой транспорт</option>
+                <option value="hired">Наёмный перевозчик</option>
+                <option value="mixed">Смешанный</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={deal?.has_expeditor ?? false}
+                disabled={!canEdit || scenarioMutation.isPending}
+                onChange={(event) =>
+                  scenarioMutation.mutate({
+                    has_expeditor: event.target.checked,
+                  })
+                }
+              />
+              Есть экспедитор (ПЭ и ЭР)
+            </label>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={deal?.takes_ownership ?? false}
+                disabled={!canEdit || scenarioMutation.isPending}
+                onChange={(event) =>
+                  scenarioMutation.mutate({
+                    takes_ownership: event.target.checked,
+                  })
+                }
+              />
+              Принимаем груз во владение
+            </label>
+          </div>
+        </details>
+
         {canEdit && checklistQuery.data && !canComplete && (
           <p className="mt-1 text-xs text-slate-500">
             Не хватает заполненных разделов: {missingSections.join(', ')}
@@ -326,29 +391,27 @@ export default function DealDetail() {
               disabled={deleteDealMutation.isPending}
               className="rounded border border-red-200 px-3 py-1 text-sm text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {deleteDealMutation.isPending ? 'Удаляем…' : 'Удалить сделку'}
+              {deleteDealMutation.isPending ? 'Удаляем…' : 'Удалить заказ'}
             </button>
           </div>
         )}
         {!canEdit && (
           <p className="mt-3 text-sm text-slate-500">
-            Сделка доступна только для просмотра.
+            Заказ доступен только для просмотра.
           </p>
         )}
       </div>
 
-      <DealFieldsPanel
-        dealId={id}
-        readOnly={!canEdit}
-        documents={documentsQuery.data ?? []}
-        onRefresh={refreshDealData}
-      />
-
-      {/* Общий список всех вложений: здесь же меняются тип и раздел документа. */}
-      <details className="rounded-lg border border-slate-200 bg-white p-6">
-        <summary className="cursor-pointer text-lg font-semibold">
-          Все документы сделки ({documentsQuery.data?.length ?? 0})
-        </summary>
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(360px,5fr)_7fr]">
+        {/* Главное рабочее место: документы слева, поля справа. */}
+        <section className="rounded-lg border border-slate-200 bg-white p-4">
+          <h2 className="text-lg font-semibold">
+            Документы ({documentsQuery.data?.length ?? 0})
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Нажмите на файл, чтобы посмотреть скан. Тип и раздел меняются
+            прямо в строке — поля справа подхватят изменения.
+          </p>
         {documentsQuery.isLoading && (
           <p className="mt-2 text-slate-600">Загрузка…</p>
         )}
@@ -373,7 +436,16 @@ export default function DealDetail() {
                   key={document.id}
                   className="border-b border-slate-100 last:border-0"
                 >
-                  <td className="px-3 py-2 font-medium">{document.filename}</td>
+                  <td className="px-3 py-2 font-medium">
+                    <button
+                      type="button"
+                      onClick={() => setViewerDocument(document)}
+                      className="text-left text-blue-700 hover:underline"
+                      title="Посмотреть документ"
+                    >
+                      {document.filename}
+                    </button>
+                  </td>
                   <td className="px-3 py-2">
                     <select
                       aria-label={`Раздел документа ${document.filename}`}
@@ -438,10 +510,10 @@ export default function DealDetail() {
                     <div className="flex flex-wrap items-center justify-end gap-3">
                       <button
                         type="button"
-                        onClick={() => void showSource(document.id)}
+                        onClick={() => setViewerDocument(document)}
                         className="text-sm text-blue-600 hover:underline"
                       >
-                        Открыть исходник
+                        Просмотр
                       </button>
                       {document.ocr_text ? (
                         <button
@@ -471,8 +543,18 @@ export default function DealDetail() {
               ))}
             </tbody>
           </table>
-        </div>
-      </details>
+          </div>
+        </section>
+
+        <DealFieldsPanel
+          dealId={id}
+          readOnly={!canEdit}
+          documents={documentsQuery.data ?? []}
+          onRefresh={refreshDealData}
+        />
+      </div>
+
+      <TransportDocumentsPanel dealId={id} readOnly={!canEdit} />
 
       {typeMutation.isError && (
         <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -488,6 +570,13 @@ export default function DealDetail() {
         <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           {viewerError}
         </p>
+      )}
+
+      {viewerDocument && (
+        <DocumentViewer
+          document={viewerDocument}
+          onClose={() => setViewerDocument(null)}
+        />
       )}
 
       {ocrText && (

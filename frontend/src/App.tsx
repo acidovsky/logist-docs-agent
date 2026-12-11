@@ -119,7 +119,7 @@ function Navigation() {
         </Link>
         {authenticated ? (
           <>
-            <MenuLink to="/deals">Сделки</MenuLink>
+            <MenuLink to="/deals">Заказы</MenuLink>
             <MenuLink
               to="/saby"
               end
