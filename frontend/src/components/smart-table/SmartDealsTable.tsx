@@ -348,7 +348,6 @@ function DealSectionCell({
   // Транспорт: «Требуется: тент → Назначен: Свой (А123ВС)» поверх обычных строк.
   if (tabKey === 'vehicles' && deal.transport_summary) {
     const [requiredPart, assignedPart] = deal.transport_summary.split(' → ')
-    const assignedCount = deal.tab_counts?.['vehicles'] ?? 0
     return (
       <button
         type="button"
@@ -356,7 +355,7 @@ function DealSectionCell({
         title={deal.transport_summary}
         onClick={(event) => {
           event.stopPropagation()
-          onOpenTab(assignedCount > 0 ? 'vehicles' : 'vehicle_requirements')
+          onOpenTab('vehicles')
         }}
         onDoubleClick={(event) => event.stopPropagation()}
       >

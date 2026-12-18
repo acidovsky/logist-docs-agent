@@ -114,32 +114,67 @@ function parseCapacityKg(value: string): number | null {
   return number < 200 ? number * 1000 : number
 }
 
-function vehicleRequirementWarnings(
+// Подсказка-требование у поля назначенного транспорта: если поле пустое —
+// показываем ярко, если заполнено не по требованию — предупреждением,
+// если совпадает — не показываем вовсе (null).
+type RequirementCaptionState = {
+  state: 'empty' | 'mismatch'
+  requiredValue: string
+}
+
+function requirementCaptionState(
+  fieldKey: string,
+  value: string,
   requirement: Record<string, string>,
-  vehicle: Record<string, string>,
-): string[] {
-  const warnings: string[] = []
-  const requiredBodyRaw = (requirement['тип_тс'] || requirement['тип'] || '').trim()
-  const vehicleBodyRaw = (vehicle['тип_тс'] || vehicle['тип'] || '').trim()
-  const requiredBody = normalizeBodyType(requiredBodyRaw)
-  const vehicleBody = normalizeBodyType(vehicleBodyRaw)
-  if (requiredBody && vehicleBody && requiredBody !== vehicleBody) {
-    warnings.push(
-      `Тип кузова не совпадает с требованием: нужно «${requiredBodyRaw}», выбран «${vehicleBodyRaw}».`,
-    )
+): RequirementCaptionState | null {
+  let required = ''
+  if (fieldKey === 'тип_тс') {
+    required = requirement['тип_тс'] || requirement['тип'] || ''
+  } else if (fieldKey === 'тип') {
+    required = requirement['тип'] || requirement['тип_тс'] || ''
+  } else {
+    required = requirement[fieldKey] || ''
   }
-  const requiredCapacity = parseCapacityKg(requirement['грузоподъемность'] ?? '')
-  const vehicleCapacity = parseCapacityKg(vehicle['грузоподъемность'] ?? '')
-  if (
-    requiredCapacity !== null &&
-    vehicleCapacity !== null &&
-    vehicleCapacity < requiredCapacity
-  ) {
-    warnings.push(
-      `Грузоподъёмность ниже требуемой: нужно не менее ${requiredCapacity.toLocaleString('ru-RU')} кг, у выбранного транспорта — ${vehicleCapacity.toLocaleString('ru-RU')} кг.`,
-    )
+  required = required.trim()
+  if (!required) return null
+  const current = (value ?? '').trim()
+  if (!current) return { state: 'empty', requiredValue: required }
+  if (fieldKey === 'тип_тс' || fieldKey === 'тип') {
+    return normalizeBodyType(current) === normalizeBodyType(required)
+      ? null
+      : { state: 'mismatch', requiredValue: required }
   }
-  return warnings
+  if (fieldKey === 'грузоподъемность') {
+    const requiredKg = parseCapacityKg(required)
+    const currentKg = parseCapacityKg(current)
+    if (requiredKg !== null && currentKg !== null) {
+      return currentKg >= requiredKg
+        ? null
+        : { state: 'mismatch', requiredValue: required }
+    }
+    return current === required
+      ? null
+      : { state: 'mismatch', requiredValue: required }
+  }
+  if (fieldKey === 'объем_кузова') {
+    const requiredNum = Number(
+      (/\d+(?:[.,]\d+)?/.exec(required)?.[0] ?? '').replace(',', '.'),
+    )
+    const currentNum = Number(
+      (/\d+(?:[.,]\d+)?/.exec(current)?.[0] ?? '').replace(',', '.'),
+    )
+    if (requiredNum && currentNum) {
+      return currentNum >= requiredNum
+        ? null
+        : { state: 'mismatch', requiredValue: required }
+    }
+    return current === required
+      ? null
+      : { state: 'mismatch', requiredValue: required }
+  }
+  return current === required
+    ? null
+    : { state: 'mismatch', requiredValue: required }
 }
 
 type FieldProblem = {
@@ -692,36 +727,29 @@ export default function DealFieldsPanel({
     )
   }
 
-  const tabs = fieldsQuery.data?.tabs ?? []
+  const allTabs = fieldsQuery.data?.tabs ?? []
+  // Требования к транспорту отдельной вкладкой не показываем: их значения
+  // используются подсказками у полей вкладки «Транспорт» (см. requirementValues).
+  const tabs = allTabs.filter((tab) => tab.key !== 'vehicle_requirements')
   const currentTab = tabs.find((tab) => tab.key === requestedTab) ?? tabs[0]
   if (!currentTab) return null
   // Текущий раздел может быть полностью только для чтения (требования из заявки).
   const tabReadOnly = readOnly || READONLY_TAB_KEYS.has(currentTab.key)
-  // Предупреждения о несоответствии назначенного транспорта требованию заявки.
-  const assignedRequirementWarnings: string[] = []
-  if (currentTab.key === 'vehicles') {
-    const toRecord = (row: FieldRow): Record<string, string> =>
-      Object.fromEntries(
-        row.values.map((field) => [field.key, field.value ?? '']),
+  // Значения требования заявки — для подсказок у полей транспорта.
+  const requirementTab = allTabs.find(
+    (tab) => tab.key === 'vehicle_requirements',
+  )
+  const requirementRow = requirementTab?.rows.find((row) =>
+    rowHasValues(row),
+  )
+  const requirementValues: Record<string, string> = requirementRow
+    ? Object.fromEntries(
+        requirementRow.values.map((field) => [
+          field.key,
+          field.value ?? '',
+        ]),
       )
-    const requirementTab = tabs.find(
-      (tab) => tab.key === 'vehicle_requirements',
-    )
-    for (const requirementRow of requirementTab?.rows ?? []) {
-      if (!rowHasValues(requirementRow)) continue
-      for (const vehicleRow of currentTab.rows) {
-        if (!rowHasValues(vehicleRow)) continue
-        for (const warning of vehicleRequirementWarnings(
-          toRecord(requirementRow),
-          toRecord(vehicleRow),
-        )) {
-          if (!assignedRequirementWarnings.includes(warning)) {
-            assignedRequirementWarnings.push(warning)
-          }
-        }
-      }
-    }
-  }
+    : {}
 
   // Переключение вкладки обновляет адрес, не добавляя запись в историю.
   function selectTab(key: string): void {
@@ -1141,24 +1169,6 @@ export default function DealFieldsPanel({
       )}
 
       <div className="mt-4 space-y-4" role="tabpanel">
-        {READONLY_TAB_KEYS.has(currentTab.key) && (
-          <p className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            Требования к транспорту берутся из заявки и не редактируются.
-            Фактический транспорт назначается в разделе «Назначенный транспорт».
-          </p>
-        )}
-        {assignedRequirementWarnings.length > 0 && (
-          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            <span className="font-semibold">
-              ⚠ Назначенный транспорт не соответствует требованию заявки:
-            </span>
-            <ul className="mt-1 list-disc pl-5">
-              {assignedRequirementWarnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          </div>
-        )}
         {!tabReadOnly && (
           <div className="flex items-stretch">
             <div
@@ -1335,6 +1345,16 @@ export default function DealFieldsPanel({
                   rowHasAnyValue,
                   checkEnabled,
                 )
+                // Подсказка требования справа у поля транспорта (ярко, если
+                // поле пустое; ⚠, если заполнено не по требованию; иначе нет).
+                const reqCaption =
+                  currentTab.key === 'vehicles'
+                    ? requirementCaptionState(
+                        field.key,
+                        currentValue,
+                        requirementValues,
+                      )
+                    : null
                 const group = driverGroup(currentTab.key, field.key)
                 const firstInGroup =
                   group !== null &&
@@ -1378,6 +1398,23 @@ export default function DealFieldsPanel({
                                 </span>
                               )}
                             </span>
+                          </span>
+                        )}
+                        {reqCaption && (
+                          <span
+                            className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                              reqCaption.state === 'empty'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                            title={
+                              reqCaption.state === 'empty'
+                                ? 'Требование из заявки — поле пока не заполнено'
+                                : 'Заполнено не по требованию из заявки'
+                            }
+                          >
+                            {reqCaption.state === 'mismatch' ? '⚠ ' : ''}
+                            требование: {reqCaption.requiredValue}
                           </span>
                         )}
                       </span>

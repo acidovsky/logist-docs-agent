@@ -221,7 +221,7 @@ export default function DealDetail() {
       setFleetError('')
       setFleetWarning(data.warnings.join(' '))
       setFleetMessage(
-        `Машина «${vehicle.label || vehicle.plate || vehicle.vin}» добавлена в раздел «Назначенный транспорт».`,
+        `Машина «${vehicle.label || vehicle.plate || vehicle.vin}» добавлена в раздел «Транспорт».`,
       )
       navigate(`/deals/${id}?tab=vehicles`)
     },
@@ -244,7 +244,7 @@ export default function DealDetail() {
       setFleetError('')
       setFleetWarning('')
       setFleetMessage(
-        `Машина «${vehicle.label || vehicle.plate || vehicle.vin}» убрана из раздела «Назначенный транспорт».`,
+        `Машина «${vehicle.label || vehicle.plate || vehicle.vin}» убрана из раздела «Транспорт».`,
       )
     },
     onError: (error: unknown) => {
@@ -962,7 +962,7 @@ export default function DealDetail() {
                 </p>
                 <p className="mb-2 mt-0.5 text-xs text-emerald-800">
                   Нажмите на машину — она сразу добавится в раздел
-                  «Назначенный транспорт» этого заказа, поля можно будет
+                  «Транспорт» этого заказа, поля можно будет
                   поправить там. Требование из заявки при этом не меняется.
                 </p>
                 {dealQuery.data?.transport_summary && (

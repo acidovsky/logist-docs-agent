@@ -519,7 +519,7 @@ export default function Deals() {
                 </p>
                 <p className="mb-2 mt-0.5 text-xs text-emerald-800">
                   Необязательно: выбранная машина сразу появится в разделе
-                  «Назначенный транспорт» созданного заказа.
+                  «Транспорт» созданного заказа.
                 </p>
                 <FleetPicker
                   vehicles={fleetQuery.data ?? []}

@@ -111,7 +111,7 @@ export interface FleetVehicle {
   in_deal: boolean
   // Id строки в текущем заказе (если машина уже в нём) — для удаления крестиком.
   row_id: string
-  // Полная строка полей вкладки «Назначенный транспорт» — её и переносим в заказ.
+  // Полная строка полей вкладки «Транспорт» — её и переносим в заказ.
   values: Record<string, string>
   // Соответствие требованию заявки ТЕКУЩЕГО заказа (есть только с deal_id):
   // meets_requirement — машина подходит; requirement_warning — почему нет.
@@ -134,7 +134,7 @@ export async function getFleetVehicles(dealId?: number): Promise<FleetVehicle[]>
   return response.data
 }
 
-// Добавить выбранную машину автопарка в «Назначенный транспорт» заказа;
+// Добавить выбранную машину автопарка в «Транспорт» заказа;
 // возвращает обновлённый список и предупреждения о несоответствии требованию.
 export async function pickFleetVehicle(
   dealId: number,
