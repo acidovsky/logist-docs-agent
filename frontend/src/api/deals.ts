@@ -4,6 +4,7 @@ import type {
   Deal,
   DealFields,
   DealStatus,
+  DocumentComment,
   DocumentItem,
   DocumentText,
   SabyCounterparty,
@@ -17,7 +18,10 @@ export interface DealCreate {
   title: string
   carrier_type?: 'own' | 'hired' | 'mixed'
   has_expeditor?: boolean
+  expeditor_side?: '' | 'external' | 'us'
   takes_ownership?: boolean
+  created_at?: string
+  assigned_to_id?: number | null
 }
 
 // Поля для частичного обновления заказа.
@@ -32,13 +36,17 @@ export interface DealUpdate {
   // Сценарий перевозки.
   carrier_type?: 'own' | 'hired' | 'mixed'
   has_expeditor?: boolean
+  expeditor_side?: '' | 'external' | 'us'
   takes_ownership?: boolean
+  created_at?: string
 }
 
 // Фильтры списка сделок.
 export interface DealFilters {
   mine?: boolean
   open?: boolean
+  // Только сделки в корзине (мягкое удаление).
+  trash?: boolean
 }
 
 // Список сделок с учётом фильтров «мои» и «открытые».
@@ -65,9 +73,78 @@ export async function updateDeal(dealId: number, input: DealUpdate): Promise<Dea
   return response.data
 }
 
-// Удаление сделки.
+// Поместить сделку в корзину (мягкое удаление, данные сохраняются).
 export async function deleteDeal(dealId: number): Promise<void> {
   await client.delete(`/deals/${dealId}`)
+}
+
+// Восстановить сделку из корзины.
+export async function restoreDeal(dealId: number): Promise<void> {
+  await client.post(`/deals/${dealId}/restore`)
+}
+
+// Результат проверки Saby на новые заявки.
+export interface ImportSabyApplicationsResult {
+  found: number
+  created: number
+  created_ids: number[]
+  skipped: number
+}
+
+// Проверить Saby и импортировать новые заявки как заказы (без назначенного).
+export async function importSabyApplications(): Promise<ImportSabyApplicationsResult> {
+  const response = await client.post<ImportSabyApplicationsResult>(
+    '/deals/import-saby-applications',
+  )
+  return response.data
+}
+
+// Машина из автопарка компании (агрегат по полям всех заказов; пока машин
+// нет — сервер возвращает примеры с example=true).
+export interface FleetVehicle {
+  plate: string
+  brand: string
+  vin: string
+  type: string
+  label: string
+  example: boolean
+  in_deal: boolean
+  // Id строки в текущем заказе (если машина уже в нём) — для удаления крестиком.
+  row_id: string
+  // Полная строка полей вкладки «Назначенный транспорт» — её и переносим в заказ.
+  values: Record<string, string>
+  // Соответствие требованию заявки ТЕКУЩЕГО заказа (есть только с deal_id):
+  // meets_requirement — машина подходит; requirement_warning — почему нет.
+  meets_requirement: boolean
+  requirement_warning: string
+}
+
+// Результат выбора машины автопарка: обновлённый список и предупреждения
+// о несоответствии требованию заявки (назначение не блокируют).
+export interface FleetPickResult {
+  vehicles: FleetVehicle[]
+  warnings: string[]
+}
+
+// Автопарк для быстрого выбора при сценарии «Свой транспорт».
+export async function getFleetVehicles(dealId?: number): Promise<FleetVehicle[]> {
+  const response = await client.get<FleetVehicle[]>('/deals/vehicles/fleet', {
+    params: dealId ? { deal_id: dealId } : {},
+  })
+  return response.data
+}
+
+// Добавить выбранную машину автопарка в «Назначенный транспорт» заказа;
+// возвращает обновлённый список и предупреждения о несоответствии требованию.
+export async function pickFleetVehicle(
+  dealId: number,
+  values: Record<string, string>,
+): Promise<FleetPickResult> {
+  const response = await client.post<FleetPickResult>(
+    `/deals/${dealId}/vehicles/from-fleet`,
+    { values },
+  )
+  return response.data
 }
 
 // Документы сделки.
@@ -82,18 +159,18 @@ export async function getChecklist(dealId: number): Promise<Checklist> {
   return response.data
 }
 
-// Загрузка нескольких файлов в сделку.
+// Загрузка нескольких файлов в сделку (без tab — автораспределение по типам).
 export async function uploadDocuments(
   dealId: number,
   files: File[],
-  tab: string,
+  tab?: string,
 ): Promise<DocumentItem[]> {
   const formData = new FormData()
   files.forEach((file) => formData.append('files', file))
   const response = await client.post<DocumentItem[]>(
     `/deals/${dealId}/documents`,
     formData,
-    { params: { tab } },
+    { params: tab ? { tab } : {} },
   )
   return response.data
 }
@@ -116,6 +193,30 @@ export async function downloadChecklistCsv(dealId: number): Promise<void> {
 // Распознанный текст документа.
 export async function getDocumentText(documentId: number): Promise<DocumentText> {
   const response = await client.get<DocumentText>(`/documents/${documentId}/text`)
+  return response.data
+}
+
+// Комментарии сотрудников к документу сделки.
+export async function getDocumentComments(
+  dealId: number,
+  documentId: number,
+): Promise<DocumentComment[]> {
+  const response = await client.get<DocumentComment[]>(
+    `/deals/${dealId}/documents/${documentId}/comments`,
+  )
+  return response.data
+}
+
+// Добавить комментарий к документу сделки.
+export async function addDocumentComment(
+  dealId: number,
+  documentId: number,
+  text: string,
+): Promise<DocumentComment> {
+  const response = await client.post<DocumentComment>(
+    `/deals/${dealId}/documents/${documentId}/comments`,
+    { text },
+  )
   return response.data
 }
 

@@ -279,23 +279,27 @@
 
 .st-wrapper {
   max-width: 100%;
-  overflow-x: auto;
+  /* Без горизонтального скролла: таблица втискивается в ширину страницы. */
+  overflow-x: visible;
   -webkit-overflow-scrolling: touch;
 }
 
 .st-table {
-  width: max-content;
-  min-width: 100%;
+  /* Ровно ширина оболочки (как блок фильтров сверху), но не шире страницы. */
+  table-layout: auto;
+  width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
   font-size: 0.85rem;
 }
 
 .st-table th,
 .st-table td {
-  padding: 0.5rem 0.7rem;
+  padding: 0.8rem 0.7rem;
   text-align: left;
-  border-bottom: 1px solid #eef2f7;
-  white-space: nowrap;
+  border-bottom: 2px solid #cbd5e1;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .st-table th {
@@ -340,14 +344,28 @@
   cursor: pointer;
 }
 
+.st-table tbody tr:nth-child(even) {
+  background: #f1f5f9;
+}
+
 .st-table tbody tr:hover {
-  background: #f8fafc;
+  /* Нейтральный серый ховер поверх зебры — без синего, чтобы не путался
+     с акцентными кнопками и ссылками. */
+  background: #f1f5f9;
 }
 
 .st-table tbody tr.st-row-selected {
-  background: #eff6ff;
-  outline: 1px solid #93c5fd;
-  outline-offset: -1px;
+  /* Выбранная строка выделяется формой (левый штрих + вес фона),
+     а не синим цветом. */
+  background: #e2e8f0;
+}
+
+.st-table tbody tr.st-row-selected td:first-child {
+  box-shadow: inset 4px 0 0 #334155;
+}
+
+.st-table tbody tr.st-row-selected:hover {
+  background: #cbd5e1;
 }
 
 .st-sortable {
@@ -423,23 +441,25 @@
 
 .st-table th[data-column='title'],
 .st-table td[data-column='title'] {
-  width: 200px;
-  max-width: 200px;
+  width: 160px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .st-table th[data-column='status'],
-.st-table td[data-column='status'] {
-  width: 100px;
-  max-width: 100px;
+.st-table td[data-column='status'],
+.st-table th[data-column='status_name'],
+.st-table td[data-column='status_name'] {
+  width: 118px;
+  max-width: 118px;
   white-space: normal;
 }
 
 .st-table th[data-column='owner_email'],
 .st-table td[data-column='owner_email'] {
-  width: 140px;
-  max-width: 140px;
+  width: 115px;
+  max-width: 115px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -448,9 +468,61 @@
 .st-table td[data-column='created_at'],
 .st-table th[data-column='updated_at'],
 .st-table td[data-column='updated_at'] {
-  width: 130px;
-  max-width: 130px;
+  width: 96px;
+  max-width: 96px;
+  white-space: normal;
+}
+
+.st-table th[data-column='transport_documents'],
+.st-table td[data-column='transport_documents'] {
+  /* Шире прежних 128px: крупные батончики ЭЗЗ/ПЛ/ЭТрН/ДО влезают в 1–2 строки. */
+  width: 196px;
+  max-width: 196px;
+  white-space: normal;
+  vertical-align: top;
+}
+
+/* Батончики транспортных документов крупнее обычных бейджиков. */
+.st-table td[data-column='transport_documents'] .st-deal-pills {
+  gap: 0.25rem;
+}
+
+.st-table td[data-column='transport_documents'] .st-deal-pill {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.82rem;
+  line-height: 1.2;
   white-space: nowrap;
+}
+
+.st-table th[data-column='next_step'],
+.st-table td[data-column='next_step'] {
+  width: 175px;
+  max-width: 175px;
+  white-space: normal;
+  vertical-align: top;
+}
+
+/* Отдельные колонки разделов сделки. */
+.st-table th[data-column^='section_'],
+.st-table td[data-column^='section_'] {
+  width: 108px;
+  max-width: 108px;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.st-table th[data-column='section_counterparties'],
+.st-table td[data-column='section_counterparties'],
+.st-table th[data-column='section_route'],
+.st-table td[data-column='section_route'] {
+  width: 138px;
+  max-width: 138px;
+}
+
+/* Иконки разделов в шапке крупнее, чтобы их было легко узнать. */
+.st-table th[data-column^='section_'] svg {
+  width: 22px;
+  height: 22px;
 }
 
 .st-table th[data-column='actions'],
@@ -461,8 +533,8 @@
 
 .st-table th[data-column='documents'],
 .st-table td[data-column='documents'] {
-  width: 380px;
-  max-width: 380px;
+  width: 230px;
+  max-width: 230px;
   white-space: normal;
   vertical-align: top;
 }
@@ -712,6 +784,8 @@ button.st-deal-pill {
   .st-table td[data-column='title'],
   .st-table th[data-column='status'],
   .st-table td[data-column='status'],
+  .st-table th[data-column='status_name'],
+  .st-table td[data-column='status_name'],
   .st-table th[data-column='owner_email'],
   .st-table td[data-column='owner_email'],
   .st-table th[data-column='created_at'],
@@ -720,6 +794,10 @@ button.st-deal-pill {
   .st-table td[data-column='updated_at'],
   .st-table th[data-column='documents'],
   .st-table td[data-column='documents'],
+  .st-table th[data-column='transport_documents'],
+  .st-table td[data-column='transport_documents'],
+  .st-table th[data-column='next_step'],
+  .st-table td[data-column='next_step'],
   .st-table th[data-column='actions'],
   .st-table td[data-column='actions'] {
     width: auto;
@@ -738,11 +816,27 @@ button.st-deal-pill {
     white-space: normal;
   }
 
-  .st-table td[data-column='documents'] {
+  .st-table td[data-column='documents'],
+  .st-table td[data-column='transport_documents'] {
     display: block;
   }
 
-  .st-table td[data-column='documents']::before {
+  .st-table td[data-column='documents']::before,
+  .st-table td[data-column='transport_documents']::before {
+    content: none;
+  }
+
+  .st-table th[data-column^='section_'],
+  .st-table td[data-column^='section_'] {
+    width: auto;
+    max-width: none;
+  }
+
+  .st-table td[data-column^='section_'] {
+    display: block;
+  }
+
+  .st-table td[data-column^='section_']::before {
     content: none;
   }
 

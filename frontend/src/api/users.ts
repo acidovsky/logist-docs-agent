@@ -1,4 +1,5 @@
 import { client } from './client'
+import type { UserProfileInput } from './auth'
 import type { AssignableUser, User } from './types'
 
 // Все пользователи для админ-панели.
@@ -21,5 +22,14 @@ export async function updateUserRole(
   const response = await client.patch<User>(`/users/${userId}/role`, {
     role_id: roleId,
   })
+  return response.data
+}
+
+// Изменить ФИО, должность и телефон пользователя (только администратор).
+export async function updateUserProfile(
+  userId: number,
+  input: UserProfileInput,
+): Promise<User> {
+  const response = await client.patch<User>(`/users/${userId}`, input)
   return response.data
 }

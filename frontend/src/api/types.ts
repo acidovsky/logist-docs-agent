@@ -7,10 +7,71 @@ export interface User {
   // Ссылка на роль и её имя-зеркало для совместимости.
   role_id: number | null
   role: string
+  // Нормальные атрибуты пользователя помимо email.
+  last_name: string
+  first_name: string
+  middle_name: string
+  position: string
+  phone: string
   created_at: string
 }
 
+// ФИО пользователя одной строкой; пусто, если не заполнено.
+export function formatUserName(
+  user: Pick<User, 'last_name' | 'first_name' | 'middle_name'>,
+): string {
+  return [user.last_name, user.first_name, user.middle_name]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(' ')
+}
+
 // Роль пользователя в админ-панели.
+// ФИО одной строкой для коротких подписей: «Фамилия И.О.», ИП — с маркером.
+function shortPersonName(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(/,/g, ''))
+    .filter(Boolean)
+  if (parts.length < 2 || parts.length > 4) return ''
+  if (!parts.every((part) => /^[\p{L}-]+$/u.test(part))) return ''
+  if (/^[\p{L}]\.$/u.test(parts[1])) return parts.join(' ')
+  const initials = `${parts
+    .slice(1)
+    .map((part) => part[0]!.toUpperCase())
+    .join('.')}.`
+  return `${parts[0]} ${initials}`
+}
+
+// Короткое имя для списков: организациям без правовой формы,
+// физлицам — инициалы, ИП — с маркером «ИП»; email возвращаем как есть.
+export function formatShortName(name: string): string {
+  const trimmed = (name || '').trim()
+  if (!trimmed || trimmed.includes('@')) return trimmed
+  const ipMatch = /^(индивидуальный предприниматель|ип)\s+/i.exec(trimmed)
+  if (ipMatch) {
+    const rest = trimmed.slice(ipMatch[0].length).trim()
+    const person = shortPersonName(rest)
+    return person ? `ИП ${person}` : `ИП ${rest}`
+  }
+  const orgPrefix =
+    /^(общество с ограниченной ответственностью|публичное акционерное общество|акционерное общество|ооо|пао|ао|зао|оао)\s+/i
+  const hadOrgForm =
+    orgPrefix.test(trimmed) || /\s+(ооо|пао|ао|зао|оао)$/i.test(trimmed)
+  const withoutPrefix = trimmed
+    .replace(orgPrefix, '')
+    .replace(/\s+(ооо|пао|ао|зао|оао)$/i, '')
+    .trim()
+  const wasQuoted = /^[«"“]/.test(withoutPrefix)
+  const withoutOrg = withoutPrefix
+    .replace(/^[«"“](.*)[»"”]$/, '$1')
+    .trim()
+  // Организация (была правовая форма или кавычки) — имя целиком, без инициалов.
+  if (hadOrgForm || wasQuoted) return withoutOrg
+  return shortPersonName(withoutOrg) || withoutOrg
+}
+
 export interface Role {
   id: number
   name: string
@@ -35,7 +96,29 @@ export interface Status {
 export interface AssignableUser {
   id: number
   email: string
+  last_name: string
+  first_name: string
+  middle_name: string
+  position: string
 }
+
+// Роли контрагента в сделке — по ролям участников в Saby (СБИС):
+// перевозка (ЭТрН/ЭЗЗ/ПЭ/ЭР), торговля и аренда. Значение из OCR/Saby,
+// которого нет в списке, в выпадашке показывается отдельным пунктом.
+export const COUNTERPARTY_ROLES = [
+  'Грузоотправитель',
+  'Грузополучатель',
+  'Перевозчик',
+  'Экспедитор',
+  'Субэкспедитор',
+  'Заказчик',
+  'Лицо, осуществляющее погрузку',
+  'Продавец',
+  'Покупатель',
+  'Арендодатель',
+  'Арендатор',
+  'Партнер',
+] as const
 
 // Подсказка раздела по типу документа (совпадает с doc_routing.py).
 export const DOCUMENT_TYPE_TABS: Record<string, string> = {
@@ -69,6 +152,9 @@ export const SECTION_TABS = [
   { key: 'transportations', label: 'Перевозки' },
   { key: 'counterparties', label: 'Контрагенты' },
   { key: 'drivers', label: 'Водители' },
+  // Отдельной колонкой в списке не показываем: сводка требования и назначения
+  // живёт в колонке vehicles через transport_summary.
+  { key: 'vehicle_requirements', label: 'Требования к транспорту' },
   { key: 'vehicles', label: 'Транспорт' },
   { key: 'cargo', label: 'Груз' },
   { key: 'route', label: 'Маршрут' },
@@ -85,16 +171,42 @@ export interface Checklist {
 
 export type CarrierType = 'own' | 'hired' | 'mixed'
 
+// Кто экспедитор в сделке: external — внешняя компания, us — мы сами.
+export type ExpeditorSide = '' | 'external' | 'us'
+
+// Краткая карточка транспортного документа для списка сделок.
+export interface TransportDocumentSummary {
+  doc_type: string
+  status: string
+  number: string
+  saby_doc_id: string | null
+  created_at: string
+}
+
+// Комментарий сотрудника к документу сделки.
+export interface DocumentComment {
+  id: number
+  deal_id: number
+  document_id: number
+  author_id: number
+  author_email: string
+  text: string
+  created_at: string
+}
+
 export interface Deal {
   id: number
+  number: number | null
   title: string
   // Техническое зеркало комплектности: open | complete.
   status: DealStatus
   status_id: number | null
   status_name: string
+  status_code: string
   status_color: string
   owner_id: number
   owner_email: string
+  owner_name: string
   is_owner: boolean
   assigned_to_id: number | null
   assigned_to_email: string
@@ -102,11 +214,28 @@ export interface Deal {
   // Права текущего пользователя, рассчитанные сервером.
   can_edit: boolean
   can_assign: boolean
+  // Источник заказа: '' — вручную, 'saby' — импортированная заявка.
+  // is_new — бейджик NEW (от Saby, не назначен, начальный статус).
+  source: string
+  saby_doc_id: string | null
+  is_new: boolean
   // Сценарий перевозки: влияет только на набор запрашиваемых документов.
   carrier_type: CarrierType
   has_expeditor: boolean
+  expeditor_side: ExpeditorSide
   takes_ownership: boolean
+  deleted_at: string | null
+  required_transport_types: string[]
+  transport_documents: TransportDocumentSummary[]
+  // «Требуется: тент → Назначен: Свой (А123ВС)» или «… → Не назначен».
+  transport_summary: string
+  section_items: Record<string, string[]>
   checklist: Checklist
+  // Вопросы перед отправкой: пустые ключевые поля + ошибки формата.
+  problems_count: number
+  format_problems_count: number
+  // Первый раздел с проблемой — куда вести кликом по бейджу в списке.
+  first_problem_tab: string
   // Документы с типом «Другое» (как в таблице документов).
   other_count: number
   // Число записей со значениями в каждом разделе полей.

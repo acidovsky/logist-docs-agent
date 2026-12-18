@@ -116,6 +116,51 @@ function hasMeaningfulValue(value: unknown): boolean {
   return valueToText(value) !== ''
 }
 
+// Название действия события Saby (Принят, Получен, Выдан и т.п.).
+function eventActionName(event: JsonRecord): string {
+  const action = event.Действие
+  return isRecord(action) ? valueToText(action.Название) : ''
+}
+
+// Название состояния из события.
+function eventStateName(event: JsonRecord): string {
+  const state = event.Состояние
+  return isRecord(state) ? valueToText(state.Название) : ''
+}
+
+// ФИО исполнителя события одной строкой.
+function eventExecutorName(event: JsonRecord): string {
+  const executor = event.Исполнитель
+  if (!isRecord(executor)) return ''
+  return [executor.Фамилия, executor.Имя, executor.Отчество]
+    .map(valueToText)
+    .filter(Boolean)
+    .join(' ')
+}
+
+// Событие с ошибкой или требующее внимания человека.
+function isAttentionEvent(event: JsonRecord): boolean {
+  const text = [
+    valueToText(event.Название),
+    eventActionName(event),
+    eventStateName(event),
+    valueToText(event.Комментарий),
+  ]
+    .join(' ')
+    .toLowerCase()
+  return ['ошиб', 'отклон', 'отказ', 'не обработан', 'требуется', 'не удалось'].some(
+    (word) => text.includes(word),
+  )
+}
+
+// Служебное событие без действия: ГИС ЭПД, QR-код и автоматические повторы
+// этапов за одну минуту. Такие прячем под спойлер, чтобы не шумели.
+function isServiceEvent(event: JsonRecord): boolean {
+  if (eventActionName(event)) return false
+  if (isAttentionEvent(event)) return false
+  return true
+}
+
 // Панель карточки документа Saby с разложенными по разделам данными.
 export function SabyDocumentDetailPanel({
   detailId,
@@ -145,6 +190,13 @@ export function SabyDocumentDetailPanel({
   const state = isRecord(raw.Состояние) ? raw.Состояние : null
   const attachments = Array.isArray(raw.Вложение) ? raw.Вложение : []
   const events = Array.isArray(raw.Событие) ? raw.Событие : []
+  const eventRecords = events.filter(isRecord)
+  const importantEvents = eventRecords.filter((event) => !isServiceEvent(event))
+  const serviceEvents = eventRecords.filter(isServiceEvent)
+  const lastImportantEvent = importantEvents[importantEvents.length - 1]
+  const currentStateName = state ? valueToText(state.Название) : ''
+  const isFinalState =
+    valueToText(state?.Код) === '7' || /заверш/i.test(currentStateName)
   const restRaw = Object.fromEntries(
     Object.entries(raw).filter(([key]) => !HANDLED_RAW_KEYS.has(key)),
   )
@@ -278,8 +330,78 @@ export function SabyDocumentDetailPanel({
             )}
 
             {events.length > 0 && (
-              <DetailSection title="История событий" count={events.length}>
-                <ValueView value={events} label="Событие" openFirst />
+              <DetailSection title="Ход документа" count={importantEvents.length}>
+                {lastImportantEvent && !isFinalState && (
+                  <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    Документ сейчас:{' '}
+                    <strong>{currentStateName || 'в обработке'}</strong>.
+                    Последнее осмысленное действие:{' '}
+                    {eventActionName(lastImportantEvent) ||
+                      valueToText(lastImportantEvent.Название)}{' '}
+                    — {valueToText(lastImportantEvent.ДатаВремя)}. Если дальше
+                    не движется, шаг за сотрудником или контрагентом.
+                  </p>
+                )}
+                {importantEvents.length > 0 ? (
+                  <div className="space-y-2">
+                    {importantEvents.map((event, index) => {
+                      const action = eventActionName(event)
+                      const executor = eventExecutorName(event)
+                      const stateName = eventStateName(event)
+                      const comment = valueToText(event.Комментарий)
+                      const attention = isAttentionEvent(event)
+                      return (
+                        <div
+                          key={index}
+                          className={`flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-2 ${
+                            attention
+                              ? 'border-red-300 bg-red-50'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-sm font-medium text-slate-800">
+                              {valueToText(event.Название) || `Событие ${index + 1}`}
+                              {action && (
+                                <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 text-xs font-medium text-blue-700">
+                                  {action}
+                                </span>
+                              )}
+                              {attention && (
+                                <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">
+                                  требует внимания
+                                </span>
+                              )}
+                            </p>
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              {valueToText(event.ДатаВремя)}
+                              {executor && ` · ${executor}`}
+                              {stateName && ` · ${stateName}`}
+                              {comment && !comment.startsWith('УИД ')
+                                ? ` · ${comment}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="sd-section__hint">
+                    Осмысленных действий пока нет — только автоматика ниже.
+                  </p>
+                )}
+                {serviceEvents.length > 0 && (
+                  <details className="mt-3">
+                    <summary className="cursor-pointer text-sm text-slate-600">
+                      Служебные события ({serviceEvents.length}) — ГИС ЭПД, QR и
+                      автоматические повторы
+                    </summary>
+                    <div className="mt-2">
+                      <ValueView value={serviceEvents} label="Служебное событие" />
+                    </div>
+                  </details>
+                )}
               </DetailSection>
             )}
 

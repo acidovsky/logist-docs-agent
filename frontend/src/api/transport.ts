@@ -50,7 +50,7 @@ export interface TransportQr {
   message: string
 }
 
-// Событие компактного таймлайна заказа.
+// Событие истории заказа: действие сотрудника или событие транспорта.
 export interface TimelineEventItem {
   id: number
   deal_id: number
@@ -60,6 +60,10 @@ export interface TimelineEventItem {
   description: string
   occurred_at: string
   author_user_id: number | null
+  // Кем совершено действие (для журнала действий сотрудников).
+  author_name: string
+  author_email: string
+  payload: Record<string, unknown>
 }
 
 export const TRANSPORT_DOC_LABELS: Record<string, string> = {
@@ -73,7 +77,7 @@ export const TRANSPORT_DOC_LABELS: Record<string, string> = {
 
 export const TRANSPORT_STATUS_LABELS: Record<string, string> = {
   created: 'Создан',
-  sent_to_saby: 'Отправлен в Saby',
+  sent_to_saby: 'Отправлен',
   corrected: 'Скорректирован',
 }
 
@@ -142,6 +146,25 @@ export async function sendTransportToSaby(
   return response.data
 }
 
+// Неразрешённая ошибка синхронизации с Saby.
+export interface SyncErrorItem {
+  id: number
+  deal_id: number
+  transport_document_id: number | null
+  doc_type: string
+  field_key: string
+  // error — ошибка; warning — предупреждение (черновик в Saby ждёт подписи).
+  kind: string
+  message: string
+  created_at: string
+}
+
+// Неразрешённые ошибки синхронизации сделки.
+export async function getSyncErrors(dealId: number): Promise<SyncErrorItem[]> {
+  const response = await client.get<SyncErrorItem[]>(`/deals/${dealId}/sync-errors`)
+  return response.data
+}
+
 // Создать корректировку документа.
 export async function correctTransportDocument(
   documentId: number,
@@ -149,6 +172,67 @@ export async function correctTransportDocument(
   const response = await client.post<TransportDocumentItem>(
     `/transport-documents/${documentId}/correct`,
   )
+  return response.data
+}
+
+// Результат синхронизации экспедиторских документов из Saby.
+export interface SyncExpeditorResult {
+  found: number
+  created: number
+  skipped: number
+}
+
+// Подтянуть ПЭ/ЭР контрагентов сделки из Saby (ForwarderESD, роуминг).
+export async function syncExpeditorDocuments(
+  dealId: number,
+): Promise<SyncExpeditorResult> {
+  const response = await client.post<SyncExpeditorResult>(
+    `/deals/${dealId}/transport-documents/sync-saby-expeditor`,
+  )
+  return response.data
+}
+
+// Подтянуть транспортные документы указанных типов из Saby по контрагентам сделки.
+export async function syncDocumentsFromSaby(
+  dealId: number,
+  docTypes?: string[],
+): Promise<SyncExpeditorResult> {
+  const response = await client.post<SyncExpeditorResult>(
+    `/deals/${dealId}/transport-documents/sync-saby`,
+    docTypes ? { doc_types: docTypes } : {},
+  )
+  return response.data
+}
+
+// Результат обновления документа из Saby (состояние, ход подписания).
+export interface RefreshSabyResult {
+  document_id: number
+  status: string
+  state: string
+  new_events: number
+  auto_moved_to: string | null
+}
+
+// Обновить документ из Saby: состояние, события подписания, QR.
+export async function refreshTransportDocument(
+  documentId: number,
+): Promise<RefreshSabyResult> {
+  const response = await client.post<RefreshSabyResult>(
+    `/transport-documents/${documentId}/refresh-saby`,
+  )
+  return response.data
+}
+
+// Разрешить конфликт с Saby по полю: оставить наше значение или принять из Saby.
+export async function resolveSyncConflict(
+  dealId: number,
+  fieldKey: string,
+  choice: 'keep' | 'saby',
+): Promise<{ resolved: boolean; applied_value: string | null }> {
+  const response = await client.post<{
+    resolved: boolean
+    applied_value: string | null
+  }>(`/deals/${dealId}/sync-conflicts/resolve`, { field_key: fieldKey, choice })
   return response.data
 }
 

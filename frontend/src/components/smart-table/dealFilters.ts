@@ -39,6 +39,7 @@ export function applyDealFilters(
     if (query) {
       const haystack = [
         String(deal.id),
+        deal.number != null ? `#${deal.number}` : '',
         deal.title,
         deal.owner_email,
         deal.assigned_to_email,

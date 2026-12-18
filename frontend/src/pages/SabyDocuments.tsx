@@ -6,6 +6,7 @@ import { getErrorMessage } from '../api/client'
 import { getSabyDocuments, getSabyTypes } from '../api/deals'
 import { getMySettings, saveMySettings } from '../api/settings'
 import type { SabyTypeSummary } from '../api/types'
+import AnimatedDots from '../components/AnimatedDots'
 import { SmartDocumentsTable } from '../components/smart-table/SmartDocumentsTable'
 import {
   createEmptySabyFilters,
@@ -21,6 +22,10 @@ const DEFAULT_COLUMNS: VisibilityState = {
   type_name: false,
   actions: false,
 }
+
+// Документы Saby в браузере считаем свежими несколько минут: повторный
+// заход на страницу не ждёт сеть (бэкенд дополнительно кэширует в БД).
+const SABY_STALE_MS = 5 * 60 * 1000
 
 // Страница просмотра документов Saby, доступных компании.
 export default function SabyDocuments() {
@@ -86,12 +91,28 @@ export default function SabyDocuments() {
   const typesQuery = useQuery({
     queryKey: ['saby-types'],
     queryFn: () => getSabyTypes(),
+    staleTime: SABY_STALE_MS,
   })
 
   const documentsQuery = useQuery({
     queryKey: ['saby-documents', selectedType],
     queryFn: () => getSabyDocuments(selectedType ? { type: selectedType } : {}),
-    enabled: typesQuery.isSuccess,
+    staleTime: SABY_STALE_MS,
+  })
+
+  // «Обновить» принудительно перезагружает данные из SBI, минуя кэш.
+  const refreshMutation = useMutation({
+    mutationFn: async () => {
+      const types = await getSabyTypes({ refresh: true })
+      const docs = await getSabyDocuments(
+        selectedType ? { type: selectedType, refresh: true } : { refresh: true },
+      )
+      return { types, docs }
+    },
+    onSuccess: ({ types, docs }) => {
+      queryClient.setQueryData(['saby-types'], types)
+      queryClient.setQueryData(['saby-documents', selectedType], docs)
+    },
   })
 
   return (
@@ -105,19 +126,27 @@ export default function SabyDocuments() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            typesQuery.refetch()
-            documentsQuery.refetch()
-          }}
-          className="rounded border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+          onClick={() => refreshMutation.mutate()}
+          disabled={refreshMutation.isPending}
+          className="rounded border border-slate-300 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
-          Обновить
+          {refreshMutation.isPending ? (
+            <>
+              ⏳ Обновляем
+              <AnimatedDots />
+            </>
+          ) : (
+            'Обновить'
+          )}
         </button>
       </div>
 
       {typesQuery.isLoading && <p className="mt-6 text-slate-600">Загрузка типов документов…</p>}
       {typesQuery.isError && (
         <p className="mt-6 text-red-600">{getErrorMessage(typesQuery.error)}</p>
+      )}
+      {refreshMutation.isError && (
+        <p className="mt-6 text-red-600">{getErrorMessage(refreshMutation.error)}</p>
       )}
 
       {typesQuery.isSuccess && (

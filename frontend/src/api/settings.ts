@@ -16,9 +16,21 @@ export interface SavedTableSection {
   columns?: Record<string, boolean>
 }
 
+// Плотность интерфейса (режимы AZW Semantic Design System).
+export type UiDensity = 'micro' | 'compact' | 'default' | 'lead'
+
+// Тема оформления (семантические цвета AZW: Light/Dark).
+export type UiTheme = 'light' | 'dark'
+
+export interface SavedUiSection {
+  density?: UiDensity
+  theme?: UiTheme
+}
+
 export interface UserSettings {
   deals?: SavedTableSection
   saby?: SavedTableSection
+  ui?: SavedUiSection
   [key: string]: unknown
 }
 

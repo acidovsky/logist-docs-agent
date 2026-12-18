@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Column } from '@tanstack/react-table'
+import { SECTION_TABS } from '../../api/types'
 
 interface ColumnConfigProps<T> {
   columns: Column<T, unknown>[]
@@ -9,6 +10,11 @@ interface ColumnConfigProps<T> {
 function columnLabel<T>(column: Column<T, unknown>): string {
   const header = column.columnDef.header
   if (typeof header === 'string') return header
+  if (column.id.startsWith('section_')) {
+    const key = column.id.slice('section_'.length)
+    return SECTION_TABS.find((tab) => tab.key === key)?.label ?? column.id
+  }
+  if (column.id === 'transport_documents') return 'Транспортные документы'
   return column.id
 }
 

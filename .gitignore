@@ -25,3 +25,8 @@ backend/uploads/
 Thumbs.db
 .vscode/
 .idea/
+
+# Временные пробы и отчёты ручных прогонов (не код приложения)
+reports/
+probe_*_tmp.py
+*.log
