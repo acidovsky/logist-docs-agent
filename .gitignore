@@ -30,3 +30,7 @@ Thumbs.db
 reports/
 probe_*_tmp.py
 *.log
+
+# Ключи Saby пользователя: не коммитить и не удалять при уборке
+keys/
+case/
