@@ -59,6 +59,12 @@ class User(SQLModel, table=True):
     # совместимости со старыми проверками и ответами API.
     role_id: Optional[int] = Field(default=None, foreign_key="role.id", index=True)
     role: str = "user"
+    # Нормальные атрибуты пользователя помимо email.
+    last_name: str = ""
+    first_name: str = ""
+    middle_name: str = ""
+    position: str = ""
+    phone: str = ""
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -88,8 +94,19 @@ class Deal(SQLModel, table=True):
     carrier_type: str = "own"
     # Есть ли в сделке экспедитор (влияет на набор ПЭ/ЭР).
     has_expeditor: bool = False
+    # Кто экспедитор в сделке: external — внешняя компания (ПЭ исходящее,
+    # ЭР входящее), us — мы сами для клиента (наоборот), "" — не выбрано.
+    expeditor_side: str = ""
     # Принимаем ли груз во владение.
     takes_ownership: bool = False
+    # Источник заказа: "" — создан вручную, "saby" — импортированная
+    # заявка из Saby (владелец тогда системный пользователь Saby).
+    source: str = ""
+    saby_doc_id: Optional[str] = Field(default=None, index=True)
+    # Мягкое удаление: заказ в корзине, данные и файлы не трогаем.
+    deleted_at: Optional[datetime] = None
+    # Сквозной номер заказа: назначается при создании, не переиспользуется.
+    number: Optional[int] = Field(default=None, index=True, unique=True)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(
         default_factory=utcnow,
@@ -167,6 +184,53 @@ class TimelineEvent(SQLModel, table=True):
     )
 
 
+class DocumentComment(SQLModel, table=True):
+    """Комментарий сотрудника к загруженному документу сделки."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    deal_id: int = Field(foreign_key="deal.id", index=True)
+    document_id: int = Field(foreign_key="document.id", index=True)
+    author_id: int = Field(foreign_key="user.id", index=True)
+    author_email: str = ""
+    text: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class SyncError(SQLModel, table=True):
+    """Ошибка или предупреждение синхронизации с Saby по заказу.
+
+    kind: "error" — настоящая ошибка (конфликт, невалидные поля, Saby отказал);
+    "warning" — не блокирующее уведомление об ограничении/действии
+    пользователя (например, документ создан в Saby черновиком и ждёт подписи).
+    """
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    deal_id: int = Field(foreign_key="deal.id", index=True)
+    transport_document_id: Optional[int] = Field(
+        default=None, foreign_key="transportdocument.id", index=True
+    )
+    doc_type: str = ""
+    field_key: str = ""
+    # error — настоящая ошибка; warning — уведомление об ограничении/действии.
+    kind: str = "error"
+    message: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+    resolved_at: Optional[datetime] = None
+
+
+class AppSettings(SQLModel, table=True):
+    """Глобальные настройки приложения одним JSON-документом по ключу.
+
+    Сейчас используется для правил ошибок валидации
+    (key='validation_rules'): какие проверки считаются ошибками
+    и их переопределения по статусам сделок.
+    """
+
+    key: str = Field(primary_key=True)
+    data: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class Document(SQLModel, table=True):
     """Документ внутри сделки."""
 
@@ -203,3 +267,17 @@ class DealFields(SQLModel, table=True):
     deal_id: int = Field(primary_key=True, foreign_key="deal.id")
     rows: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class SabyCacheEntry(SQLModel, table=True):
+    """Кэш ответов Saby (списки документов, контрагенты, карточки).
+
+    Ключ описывает запрос (тип данных и период), payload — нормализованный
+    ответ. Записи переживают перезапуск backend, поэтому страница
+    «Документы Saby» открывается сразу, а устаревший кэш обновляется
+    в фоновом потоке (см. services.saby_import).
+    """
+
+    cache_key: str = Field(primary_key=True)
+    payload: Any = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    fetched_at: datetime = Field(default_factory=utcnow)

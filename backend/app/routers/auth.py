@@ -28,6 +28,11 @@ def register(payload: UserCreate, session: Session = Depends(get_session)) -> Us
     user = User(
         email=payload.email,
         hashed_password=hash_password(payload.password),
+        last_name=(payload.last_name or "").strip(),
+        first_name=(payload.first_name or "").strip(),
+        middle_name=(payload.middle_name or "").strip(),
+        position=(payload.position or "").strip(),
+        phone=(payload.phone or "").strip(),
     )
     # Новый пользователь сразу получает базовую роль user, если она есть.
     default_role = session.exec(select(Role).where(Role.name == "user")).first()

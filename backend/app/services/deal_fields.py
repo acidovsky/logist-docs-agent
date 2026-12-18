@@ -496,6 +496,21 @@ def _vehicle_identity(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _vehicle_requirement_identity(row: dict[str, Any]) -> dict[str, Any]:
+    """Требование к транспорту определяет тип кузова плюс грузоподъёмность.
+
+    Повторный импорт одной и той же заявки должен обновлять ту же строку
+    требования, а не плодить дубли с теми же параметрами.
+    """
+    body = _norm_text(_value(row, "тип_тс")) or _norm_text(_value(row, "тип"))
+    capacity = _digits(_value(row, "грузоподъемность"))
+    signature = "|".join(part for part in (body, capacity) if part)
+    ids = {"requirement": {signature}} if signature else {}
+    return _identity(
+        {body} if body else set(), ids, _row_doc_sets(row), label_merge=False
+    )
+
+
 _COUNTERPARTY_FIO = "контрагент_фио"
 _COUNTERPARTY_NAME = "контрагент_название"
 _COUNTERPARTY_INN = "контрагент_инн"
@@ -622,6 +637,7 @@ TAB_IDENTITIES: dict[str, tuple[Any, tuple[str, ...]]] = {
     "counterparties": (_counterparty_identity, ("inn", "ogrn", "kpp", "phone")),
     "drivers": (_driver_identity, ("inn", "passport", "vu")),
     "vehicles": (_vehicle_identity, ("vin", "plate", "sts")),
+    "vehicle_requirements": (_vehicle_requirement_identity, ("requirement",)),
     "cargo": (_cargo_identity, ("cargo",)),
     "route": (_route_identity, ("route",)),
     "cost": (_cost_identity, ("cost",)),
@@ -1075,6 +1091,13 @@ def update_value(
         return False
     allowed = {field["key"] for field in tab["fields"]}
     if field_key not in allowed or field_key == SYSTEM_FIELD:
+        return False
+    # Оператор ЭДО контрагента выбирается из справочника операторов.
+    if (
+        field_key == "контрагент_оператор_эдо"
+        and value
+        and value.strip() not in {"СБИС", "Диадок", "Астрал", "Такском"}
+    ):
         return False
 
     record = get_or_create(session, deal_id)

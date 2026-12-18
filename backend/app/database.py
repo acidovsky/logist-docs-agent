@@ -46,15 +46,27 @@ def _ensure_document_columns() -> None:
 
 
 def _ensure_user_columns() -> None:
-    """Добавить колонку роли пользователя в уже существующую БД."""
+    """Добавить новые колонки пользователя в уже существующую БД."""
     if "user" not in inspect(engine).get_table_names():
         return
     existing = {column["name"] for column in inspect(engine).get_columns("user")}
-    if "role" not in existing:
+    additions = {
+        "role": "VARCHAR DEFAULT 'user'",
+        "last_name": "VARCHAR DEFAULT ''",
+        "first_name": "VARCHAR DEFAULT ''",
+        "middle_name": "VARCHAR DEFAULT ''",
+        "position": "VARCHAR DEFAULT ''",
+        "phone": "VARCHAR DEFAULT ''",
+    }
+    statements = [
+        f"ALTER TABLE user ADD COLUMN {name} {decl}"
+        for name, decl in additions.items()
+        if name not in existing
+    ]
+    if statements:
         with engine.begin() as connection:
-            connection.exec_driver_sql(
-                "ALTER TABLE user ADD COLUMN role VARCHAR DEFAULT 'user'"
-            )
+            for statement in statements:
+                connection.exec_driver_sql(statement)
 
 
 def _ensure_role_status_columns() -> None:
@@ -102,10 +114,29 @@ def _ensure_deal_scenario_columns() -> None:
         statements.append(
             "ALTER TABLE deal ADD COLUMN takes_ownership BOOLEAN DEFAULT 0"
         )
+    if "expeditor_side" not in existing:
+        statements.append(
+            "ALTER TABLE deal ADD COLUMN expeditor_side VARCHAR DEFAULT ''"
+        )
+    if "deleted_at" not in existing:
+        statements.append("ALTER TABLE deal ADD COLUMN deleted_at DATETIME")
+    if "source" not in existing:
+        statements.append("ALTER TABLE deal ADD COLUMN source VARCHAR DEFAULT ''")
+    if "saby_doc_id" not in existing:
+        statements.append("ALTER TABLE deal ADD COLUMN saby_doc_id VARCHAR")
+    number_missing = "number" not in existing
+    if number_missing:
+        statements.append("ALTER TABLE deal ADD COLUMN number INTEGER")
     if statements:
         with engine.begin() as connection:
             for statement in statements:
                 connection.exec_driver_sql(statement)
+    if number_missing:
+        # Существующим заказам номер = их id (уникально и по порядку).
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE deal SET number = id WHERE number IS NULL"
+            )
 
 
 def _ensure_transport_document_columns() -> None:
@@ -130,6 +161,20 @@ def _ensure_transport_document_columns() -> None:
                 connection.exec_driver_sql(statement)
 
 
+def _ensure_sync_error_columns() -> None:
+    """Добавить kind (error|warning) в существующую таблицу syncerror."""
+    if "syncerror" not in inspect(engine).get_table_names():
+        return
+    existing = {
+        column["name"] for column in inspect(engine).get_columns("syncerror")
+    }
+    if "kind" not in existing:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE syncerror ADD COLUMN kind VARCHAR DEFAULT 'error'"
+            )
+
+
 def _seed_roles_statuses() -> None:
     """Заполнить стартовые роли, статусы и ссылки у старых записей."""
     # Локальный импорт разрывает цикл database → services → models → database.
@@ -147,6 +192,7 @@ def create_db_and_tables() -> None:
     _ensure_role_status_columns()
     _ensure_deal_scenario_columns()
     _ensure_transport_document_columns()
+    _ensure_sync_error_columns()
     _seed_roles_statuses()
 
 

@@ -57,14 +57,25 @@ def filled_tabs(payload: dict[str, Any]) -> set[str]:
     return filled
 
 
+def _checklist_tabs() -> list[dict]:
+    """Разделы, участвующие в чек-листе комплектности.
+
+    Информационные разделы без ключевых групп (например, «Требования
+    к транспорту» из заявки) в чек-лист не входят: иначе они навсегда
+    висели бы в «не заполнено» и блокировали завершение заказа.
+    """
+    return [tab for tab in FIELD_TABS if required_field_groups(tab["key"])]
+
+
 def checklist_from_payload(payload: dict[str, Any]) -> ChecklistRead:
     """Собрать чек-лист из сохранённых полей сделки."""
     filled = filled_tabs(payload)
+    tabs = _checklist_tabs()
     return ChecklistRead(
-        present=[tab["label"] for tab in FIELD_TABS if tab["key"] in filled],
-        missing=[tab["label"] for tab in FIELD_TABS if tab["key"] not in filled],
-        present_keys=[tab["key"] for tab in FIELD_TABS if tab["key"] in filled],
-        missing_keys=[tab["key"] for tab in FIELD_TABS if tab["key"] not in filled],
+        present=[tab["label"] for tab in tabs if tab["key"] in filled],
+        missing=[tab["label"] for tab in tabs if tab["key"] not in filled],
+        present_keys=[tab["key"] for tab in tabs if tab["key"] in filled],
+        missing_keys=[tab["key"] for tab in tabs if tab["key"] not in filled],
     )
 
 
@@ -82,7 +93,7 @@ def checklist_details(session: Session, deal_id: int) -> list[dict[str, Any]]:
     rows = payload.get("tabs", {})
 
     details: list[dict[str, Any]] = []
-    for tab in FIELD_TABS:
+    for tab in _checklist_tabs():
         groups = required_field_groups(tab["key"])
         is_filled = tab["key"] in filled
         missing_labels: list[str] = []

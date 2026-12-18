@@ -8,7 +8,7 @@ from sqlmodel import Session, func, select
 from ..auth import get_current_user, require_admin
 from ..database import get_session
 from ..models import Role, User, UserSettings, utcnow
-from ..schemas import UserOptionRead, UserRead, UserRoleUpdate
+from ..schemas import UserOptionRead, UserProfileUpdate, UserRead, UserRoleUpdate
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -51,11 +51,14 @@ def list_assignable_users(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> list[User]:
-    """Активные пользователи для выбора «Назначить сделку»."""
+    """Активные пользователи для выбора «Назначить сделку» (без системного Saby)."""
+    from ..services.deal_access import SABY_SYSTEM_EMAIL
+
     return list(
         session.exec(
             select(User)
             .where(User.is_active == True)  # noqa: E712
+            .where(User.email != SABY_SYSTEM_EMAIL)
             .order_by(User.email)
         ).all()
     )
@@ -68,6 +71,43 @@ def list_users(
 ) -> list[User]:
     """Список всех пользователей для админ-панели."""
     return list(session.exec(select(User).order_by(User.email)).all())
+
+
+@router.patch("/me/profile", response_model=UserRead)
+def update_my_profile(
+    payload: UserProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> User:
+    """Изменить свои ФИО, должность и телефон."""
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(current_user, field, (value or "").strip())
+    session.add(current_user)
+    session.commit()
+    session.refresh(current_user)
+    return current_user
+
+
+@router.patch("/{user_id}", response_model=UserRead)
+def update_user_profile(
+    user_id: int,
+    payload: UserProfileUpdate,
+    current_user: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> User:
+    """Изменить ФИО, должность и телефон пользователя (админка)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(user, field, (value or "").strip())
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
 
 
 @router.patch("/{user_id}/role", response_model=UserRead)

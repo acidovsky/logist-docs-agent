@@ -1,6 +1,7 @@
 """Точка входа FastAPI-приложения."""
 
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,11 +19,14 @@ from .routers import documents as documents_router
 from .routers import fields as fields_router
 from .routers import roles as roles_router
 from .routers import saby as saby_router
+from .routers import saby_connection as saby_connection_router
 from .routers import statuses as statuses_router
 from .routers import test_run as test_run_router
 from .routers import transport as transport_router
 from .routers import users as users_router
+from .routers import validation_settings as validation_settings_router
 from .services import field_checklist
+from .services import saby_import as saby_import_service
 from .models import Deal, Role, Status, User, utcnow
 
 
@@ -57,7 +61,7 @@ def _normalize_deal_statuses() -> None:
 
 def _ensure_admin_users() -> None:
     """Выдать роль администратора почтам из ADMIN_EMAILS."""
-    raw = os.getenv("ADMIN_EMAILS", "acidovsky@gmail.com")
+    raw = os.getenv("ADMIN_EMAILS", "acidovsky@gmail.com,gss@tkdon.ru")
     emails = {email.strip().lower() for email in raw.split(",") if email.strip()}
     if not emails:
         return
@@ -75,6 +79,32 @@ def _ensure_admin_users() -> None:
         session.commit()
 
 
+def _saby_poll_loop(stop_event: threading.Event) -> None:
+    """Раз в интервал (по умолчанию 60 сек.) обновлять ожидающие документы из Saby.
+
+    Подхватывает подписания контрагентов без нажатия кнопки: ход документа,
+    принятый статус и автостатус при подтверждении перевозчиком.
+    Интервал задаётся SABY_POLL_INTERVAL_SECONDS (0 — опрос выключен).
+    """
+    try:
+        base_interval = int(os.environ.get("SABY_POLL_INTERVAL_SECONDS", "60"))
+    except ValueError:
+        base_interval = 60
+    if base_interval <= 0:
+        return
+    interval = base_interval
+    while not stop_event.wait(interval):
+        pending = 0
+        try:
+            with Session(engine) as session:
+                pending = saby_import_service.refresh_pending_documents(session)
+        except Exception:
+            pending = 0
+        # Нет документов в ожидании подписания — проверяем реже (×5),
+        # появились — снова каждую минуту.
+        interval = base_interval if pending > 0 else base_interval * 5
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Создать таблицы при старте и корректно закрыть ресурсы."""
@@ -82,7 +112,13 @@ async def lifespan(app: FastAPI):
     _migrate_document_tab_key()
     _normalize_deal_statuses()
     _ensure_admin_users()
+    stop_event = threading.Event()
+    poll_thread = threading.Thread(
+        target=_saby_poll_loop, args=(stop_event,), daemon=True, name="saby-poll"
+    )
+    poll_thread.start()
     yield
+    stop_event.set()
 
 
 app = FastAPI(
@@ -108,9 +144,11 @@ app.include_router(fields_router.router)
 app.include_router(roles_router.router)
 app.include_router(statuses_router.router)
 app.include_router(saby_router.router)
+app.include_router(saby_connection_router.router)
 app.include_router(test_run_router.router)
 app.include_router(transport_router.router)
 app.include_router(users_router.router)
+app.include_router(validation_settings_router.router)
 
 
 @app.get("/api/health")

@@ -1,21 +1,25 @@
 """Роутер сценария, маршрута, транспортных документов и таймлайна."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlmodel import Session, select
 
 from ..auth import get_current_user
 from ..database import get_session
-from ..models import RoutePoint, TimelineEvent, TransportDocument, User
+from ..models import RoutePoint, SyncError, TimelineEvent, TransportDocument, User, utcnow
+from ..transport_documents import TRANSPORT_DOC_LABELS
 from ..schemas import (
     RoutePointCreate,
     RoutePointRead,
     ScenarioRead,
+    SyncErrorRead,
     TimelineEventRead,
     TransportDocumentCreate,
     TransportDocumentRead,
     TransportQrRead,
 )
-from ..services import deal_access, transport
+from ..services import activity, deal_access, deal_fields, transport
+from ..services import saby_import as saby_import_service
+from ..services.saby_import import SabyError
 
 router = APIRouter(prefix="/api", tags=["transport"])
 
@@ -81,6 +85,12 @@ def create_route_point(
     _deal(deal_id, current_user, session, edit=True)
     point = RoutePoint(deal_id=deal_id, **payload.model_dump())
     session.add(point)
+    kind_label = "Выгрузка" if payload.kind == "unload" else "Загрузка"
+    activity.log_activity(
+        session, deal_id, current_user,
+        title=f"Добавлен пункт маршрута: {kind_label}",
+        description=payload.address or "—",
+    )
     session.commit()
     session.refresh(point)
     return point
@@ -96,7 +106,15 @@ def delete_route_point(
     if point is None:
         raise HTTPException(status_code=404, detail="Пункт маршрута не найден")
     _deal(point.deal_id, current_user, session, edit=True)
+    deal_id = point.deal_id
+    kind_label = "Выгрузка" if point.kind == "unload" else "Загрузка"
+    address = point.address or "—"
     session.delete(point)
+    activity.log_activity(
+        session, deal_id, current_user,
+        title=f"Удалён пункт маршрута: {kind_label}",
+        description=address,
+    )
     session.commit()
     return {"ok": True}
 
@@ -151,6 +169,85 @@ def create_transport_document(
     return document
 
 
+@router.post("/deals/{deal_id}/transport-documents/sync-saby-expeditor")
+def sync_expeditor_documents(
+    deal_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Подтянуть экспедиторские документы контрагентов сделки из Saby."""
+    deal = _deal(deal_id, current_user, session, edit=True)
+    try:
+        result = transport.sync_expeditor_from_saby(
+            session, deal, author_user_id=current_user.id
+        )
+    except SabyError as exc:
+        activity.log_activity(
+            session, deal.id, current_user,
+            title="Ошибка получения экспедиторских документов из Saby",
+            description=str(exc),
+            event_type="error",
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    activity.log_activity(
+        session, deal.id, current_user,
+        title="Запрошены экспедиторские документы из Saby",
+        description=(
+            f"Найдено: {result.get('found', 0)} · создано: {result.get('created', 0)}"
+            f" · уже в заказе: {result.get('skipped', 0)}"
+        ),
+        payload=result,
+    )
+    session.commit()
+    return result
+
+
+@router.post("/deals/{deal_id}/transport-documents/sync-saby")
+def sync_documents_from_saby(
+    deal_id: int,
+    payload: dict | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Подтянуть транспортные документы контрагентов сделки из Saby по типам."""
+    deal = _deal(deal_id, current_user, session, edit=True)
+    doc_types = (payload or {}).get("doc_types") or None
+    try:
+        result = transport.sync_documents_from_saby(
+            session, deal, author_user_id=current_user.id, doc_types=doc_types
+        )
+    except SabyError as exc:
+        activity.log_activity(
+            session, deal.id, current_user,
+            title="Ошибка получения документов из Saby",
+            description=str(exc),
+            event_type="error",
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    types_label = (
+        ", ".join(TRANSPORT_DOC_LABELS.get(t, t) for t in doc_types)
+        if doc_types
+        else "все типы"
+    )
+    activity.log_activity(
+        session, deal.id, current_user,
+        title=f"Запрошены документы из Saby ({types_label})",
+        description=(
+            f"Найдено: {result.get('found', 0)} · создано: {result.get('created', 0)}"
+            f" · уже в заказе: {result.get('skipped', 0)}"
+        ),
+        payload=result,
+    )
+    session.commit()
+    return result
+
+
 @router.post(
     "/deals/{deal_id}/transport-documents/generate-etrn",
     response_model=list[TransportDocumentRead],
@@ -162,7 +259,24 @@ def generate_etrn(
 ) -> list[TransportDocument]:
     """ЭТрН отдельно на каждый пункт выгрузки, из заполненных полей."""
     deal = _deal(deal_id, current_user, session, edit=True)
-    return transport.generate_etrn(session, deal, author_user_id=current_user.id)
+    before_count = len(
+        session.exec(
+            select(TransportDocument).where(
+                TransportDocument.deal_id == deal.id,
+                TransportDocument.doc_type == "ETRN",
+            )
+        ).all()
+    )
+    documents = transport.generate_etrn(session, deal, author_user_id=current_user.id)
+    created_count = len(documents) - before_count
+    if created_count <= 0:
+        activity.log_activity(
+            session, deal.id, current_user,
+            title="ЭТрН уже сгенерированы",
+            description=f"Новых ЭТрН не создано (всего в заказе: {len(documents)}).",
+        )
+        session.commit()
+    return documents
 
 
 @router.post(
@@ -174,9 +288,173 @@ def send_to_saby(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> TransportDocument:
-    """Заглушка: реальная интеграция с Saby будет позже."""
+    """Отправить документ в Saby (ЭТрН предварительно проверяется)."""
     document = _document(document_id, current_user, session, edit=True)
-    return transport.send_to_saby(session, document, author_user_id=current_user.id)
+    try:
+        return transport.send_to_saby(session, document, author_user_id=current_user.id)
+    except ValueError as exc:
+        label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+        activity.log_activity(
+            session, document.deal_id, current_user,
+            title=f"Не удалось отправить {label} в Saby",
+            description=str(exc),
+            event_type="error",
+            transport_document_id=document.id,
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@router.post("/transport-documents/{document_id}/refresh-saby")
+def refresh_document_from_saby(
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Обновить документ из Saby: состояние, ход подписания, QR.
+
+    Новые события хода (подписания сторон) пишутся в историю заказа;
+    подтверждение заявки перевозчиком автоматически двигает заказ
+    в статус «Перевозчик подтвердил».
+    """
+    document = _document(document_id, current_user, session, edit=True)
+    try:
+        return saby_import_service.refresh_document_from_saby(session, document)
+    except SabyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+
+@router.post("/deals/{deal_id}/sync-conflicts/resolve")
+def resolve_sync_conflict(
+    deal_id: int,
+    payload: dict | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Разрешить конфликт с Saby: оставить наше значение или принять из Saby."""
+    deal = _deal(deal_id, current_user, session, edit=True)
+    field_key = str((payload or {}).get("field_key") or "")
+    choice = str((payload or {}).get("choice") or "")
+    if field_key not in ("контрагент_название", "контрагент_фио", "контрагент_инн"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Неподдерживаемое поле конфликта",
+        )
+    if choice not in ("keep", "saby"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="choice должно быть keep или saby",
+        )
+
+    applied_value: str | None = None
+    if choice == "saby":
+        period = saby_import_service.parse_period(None, None)
+        items = saby_import_service._load_documents(period, "TransportOrder")
+        item = next(
+            (entry for entry in items if str(entry.get("id") or "") == (deal.saby_doc_id or "")),
+            None,
+        )
+        if item is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Заявка Saby для этого заказа не найдена",
+            )
+        party = {
+            "inn": str(item.get("party_inn") or ""),
+            "kpp": str(item.get("party_kpp") or ""),
+            "name": str(item.get("party_name") or ""),
+            "full_name": str(item.get("party_name") or ""),
+            "address": "",
+            "kind": "ЮЛ" if item.get("party_kpp") else "",
+            "edo_id": "",
+        }
+        try:
+            token = saby_import_service.get_saby_token(use_mock=False)
+            party = saby_import_service.enrich_party(token, party)
+        except Exception:
+            pass
+        fresh_row = saby_import_service.to_deal_row(party)
+        applied_value = (
+            fresh_row.get(field_key)
+            or fresh_row.get("контрагент_название")
+            or fresh_row.get("контрагент_фио")
+            or ""
+        )
+        record = deal_fields.get_or_create(session, deal.id)
+        rows = ((record.rows or {}).get("tabs") or {}).get("counterparties") or []
+        target_row_id = ""
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            role = ""
+            role_entry = (row.get("values") or {}).get("контрагент_роль")
+            if isinstance(role_entry, dict):
+                role = str(role_entry.get("value") or "")
+            if role.strip().casefold() == "заказчик":
+                target_row_id = str(row.get("id") or "")
+                break
+            if not target_row_id and row.get("values"):
+                target_row_id = str(row.get("id") or "")
+        if not target_row_id or not applied_value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Не удалось определить строку контрагента или значение из Saby",
+            )
+        if not deal_fields.update_value(
+            session, deal.id, "counterparties", target_row_id, field_key, applied_value
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Не удалось применить значение из Saby",
+            )
+
+    for sync_error in session.exec(
+        select(SyncError).where(
+            SyncError.deal_id == deal.id,
+            SyncError.field_key == field_key,
+            SyncError.resolved_at.is_(None),
+        )
+    ).all():
+        sync_error.resolved_at = utcnow()
+        session.add(sync_error)
+
+    activity.log_activity(
+        session,
+        deal.id,
+        current_user,
+        title="Разрешён конфликт с Saby",
+        description=(
+            f"Поле «{field_key}»: "
+            + ("принято значение из Saby" if choice == "saby" else "оставлено наше значение")
+        ),
+    )
+    session.commit()
+    return {"resolved": True, "applied_value": applied_value}
+
+
+@router.get("/deals/{deal_id}/sync-errors", response_model=list[SyncErrorRead])
+def list_sync_errors(
+    deal_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[SyncError]:
+    """Неразрешённые ошибки синхронизации сделки с Saby."""
+    _deal(deal_id, current_user, session)
+    return list(
+        session.exec(
+            select(SyncError)
+            .where(SyncError.deal_id == deal_id, SyncError.resolved_at.is_(None))
+            .order_by(SyncError.created_at.desc(), SyncError.id.desc())
+        ).all()
+    )
 
 
 @router.post(
@@ -214,11 +492,37 @@ def list_timeline_events(
     deal_id: int,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> list[TimelineEvent]:
+) -> list[TimelineEventRead]:
+    """Полная история заказа: действия сотрудников + события транспорта.
+
+    Лимит поднят до 200: журнал по заказу должен показывать не только
+    последние документы, но и всю ручную работу за день.
+    """
     _deal(deal_id, current_user, session)
     events = session.exec(
         select(TimelineEvent)
         .where(TimelineEvent.deal_id == deal_id)
         .order_by(TimelineEvent.occurred_at.desc(), TimelineEvent.id.desc())
     ).all()
-    return list(events[:50])
+    result: list[TimelineEventRead] = []
+    authors: dict[int, User | None] = {}
+    for event in events[:200]:
+        if event.author_user_id is not None and event.author_user_id not in authors:
+            authors[event.author_user_id] = session.get(User, event.author_user_id)
+        author = authors.get(event.author_user_id) if event.author_user_id else None
+        result.append(
+            TimelineEventRead(
+                id=event.id,
+                deal_id=event.deal_id,
+                transport_document_id=event.transport_document_id,
+                event_type=event.event_type,
+                title=event.title,
+                description=event.description,
+                occurred_at=event.occurred_at,
+                author_user_id=event.author_user_id,
+                author_name=activity.user_display_name(author),
+                author_email=author.email if author else "",
+                payload=event.payload or {},
+            )
+        )
+    return result

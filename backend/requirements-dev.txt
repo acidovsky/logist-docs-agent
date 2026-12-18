@@ -1,0 +1,4 @@
+# Зависимости для тестов (pytest). Основные зависимости — в requirements.txt.
+-r requirements.txt
+pytest
+httpx

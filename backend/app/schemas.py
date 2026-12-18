@@ -16,6 +16,11 @@ class UserCreate(UserBase):
     """Регистрация пользователя."""
 
     password: str
+    last_name: str = ""
+    first_name: str = ""
+    middle_name: str = ""
+    position: str = ""
+    phone: str = ""
 
 
 class UserRead(UserBase):
@@ -25,6 +30,11 @@ class UserRead(UserBase):
     is_active: bool
     role_id: Optional[int] = None
     role: str = "user"
+    last_name: str = ""
+    first_name: str = ""
+    middle_name: str = ""
+    position: str = ""
+    phone: str = ""
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -35,8 +45,22 @@ class UserOptionRead(BaseModel):
 
     id: int
     email: str
+    last_name: str = ""
+    first_name: str = ""
+    middle_name: str = ""
+    position: str = ""
 
     model_config = {"from_attributes": True}
+
+
+class UserProfileUpdate(BaseModel):
+    """Атрибуты пользователя, редактируемые в админке или самом профиле."""
+
+    last_name: Optional[str] = None
+    first_name: Optional[str] = None
+    middle_name: Optional[str] = None
+    position: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class UserRoleUpdate(BaseModel):
@@ -117,6 +141,56 @@ class RoleAccessUpdate(BaseModel):
     items: list[RoleAccessItem]
 
 
+class DocumentCommentCreate(BaseModel):
+    """Новый комментарий к документу сделки."""
+
+    text: str
+
+
+class DocumentCommentRead(BaseModel):
+    """Комментарий сотрудника к документу."""
+
+    id: int
+    deal_id: int
+    document_id: int
+    author_id: int
+    author_email: str = ""
+    text: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class SyncErrorRead(BaseModel):
+    """Неразрешённая ошибка синхронизации с Saby."""
+
+    id: int
+    deal_id: int
+    transport_document_id: Optional[int] = None
+    doc_type: str = ""
+    field_key: str = ""
+    # error — ошибка; warning — предупреждение (черновик в Saby ждёт подписи).
+    kind: str = "error"
+    message: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ValidationSettingsRead(BaseModel):
+    """Правила ошибок валидации: глобальные проверки и переопределения по статусам."""
+
+    checks: dict[str, bool] = {}
+    by_status: dict[str, dict[str, bool]] = {}
+
+
+class ValidationSettingsUpdate(BaseModel):
+    """Полная замена правил ошибок (только администратор)."""
+
+    checks: dict[str, bool] = {}
+    by_status: dict[str, dict[str, bool]] = {}
+
+
 class ChecklistRead(BaseModel):
     """Результат проверки комплектности по полям сделки."""
 
@@ -137,7 +211,12 @@ class DealCreate(DealBase):
 
     carrier_type: Literal["own", "hired", "mixed"] = "own"
     has_expeditor: bool = False
+    expeditor_side: Literal["", "external", "us"] = ""
     takes_ownership: bool = False
+    # Дата заказа (по умолчанию — сейчас) и назначенный менеджер
+    # (по умолчанию — создатель).
+    created_at: Optional[datetime] = None
+    assigned_to_id: Optional[int] = None
 
 
 class DealUpdate(BaseModel):
@@ -152,30 +231,106 @@ class DealUpdate(BaseModel):
     # Сценарий перевозки (нужен только системе, не главному экрану).
     carrier_type: Optional[Literal["own", "hired", "mixed"]] = None
     has_expeditor: Optional[bool] = None
+    expeditor_side: Optional[Literal["", "external", "us"]] = None
     takes_ownership: Optional[bool] = None
+    created_at: Optional[datetime] = None
+
+
+class TransportDocumentSummaryRead(BaseModel):
+    """Краткая карточка транспортного документа для списка сделок."""
+
+    doc_type: str
+    status: str
+    number: str = ""
+    saby_doc_id: Optional[str] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class FleetVehicleRead(BaseModel):
+    """Машина из автопарка компании (агрегат по полям всех сделок)."""
+
+    plate: str = ""
+    brand: str = ""
+    vin: str = ""
+    type: str = ""
+    label: str = ""
+    # Признак примера: настоящих машин в заказах ещё нет, показываем образцы.
+    example: bool = False
+    # Машина уже добавлена в текущий заказ (подсвечивать, а не дублировать).
+    in_deal: bool = False
+    # Id строки в текущем заказе — по нему машину можно убрать крестиком.
+    row_id: str = ""
+    # Полная строка полей вкладки «Назначенный транспорт» — её и переносим в заказ.
+    values: dict[str, str] = {}
+    # Проверка против требования заявки этого заказа (только если задан deal_id):
+    # meets_requirement=True — соответствует; иначе requirement_warning — первое
+    # предупреждение («тип кузова…», «грузоподъёмность ниже…»).
+    meets_requirement: bool = False
+    requirement_warning: str = ""
+
+
+class FleetVehiclePick(BaseModel):
+    """Выбор машины из автопарка в заказ."""
+
+    values: dict[str, str] = {}
+
+
+class FleetPickResultRead(BaseModel):
+    """Результат выбора машины: обновлённый автопарк + предупреждения.
+
+    Предупреждения — несоответствие требованию заявки (тип кузова,
+    грузоподъёмность). Они не блокируют назначение, только показывают ⚠.
+    """
+
+    vehicles: list[FleetVehicleRead] = []
+    warnings: list[str] = []
 
 
 class DealRead(DealBase):
     """Ответ со сделкой."""
 
     id: int
+    number: Optional[int] = None
     status: str
     status_id: Optional[int] = None
     status_name: str = ""
+    status_code: str = ""
     status_color: str = ""
     owner_id: int
     owner_email: str = ""
+    owner_name: str = ""
     is_owner: bool = True
     assigned_to_id: Optional[int] = None
     assigned_to_email: str = ""
     is_assigned: bool = False
     can_edit: bool = False
     can_assign: bool = False
+    # Источник заказа: "" — вручную, "saby" — импортированная заявка.
+    # is_new: бейджик NEW — заказ от Saby ещё не назначен и в начальном статусе;
+    # открытие карточки его не сбрасывает.
+    source: str = ""
+    saby_doc_id: Optional[str] = None
+    is_new: bool = False
     # Сценарий перевозки.
     carrier_type: str = "own"
     has_expeditor: bool = False
+    expeditor_side: str = ""
     takes_ownership: bool = False
+    deleted_at: Optional[datetime] = None
+    required_transport_types: list[str] = []
+    transport_documents: list[TransportDocumentSummaryRead] = []
+    # «Требуется: тент → Назначен: Свой (А123ВС)» или «… → Не назначен».
+    transport_summary: str = ""
+    section_items: dict[str, list[str]] = {}
     checklist: ChecklistRead
+    # Вопросы перед отправкой: пустые ключевые поля + ошибки формата
+    # (как в летающем блоке ошибок карточки заказа).
+    problems_count: int = 0
+    format_problems_count: int = 0
+    # Ключ первого раздела с проблемой — куда вести из списка заказов.
+    first_problem_tab: str = ""
     # Количество документов с типом «Другое» (как в таблице документов).
     other_count: int = 0
     # Число записей со значениями по каждому разделу полей сделки.
@@ -511,5 +666,9 @@ class TimelineEventRead(BaseModel):
     description: str = ""
     occurred_at: datetime
     author_user_id: Optional[int] = None
+    # Кем совершено действие (для журнала действий сотрудников).
+    author_name: str = ""
+    author_email: str = ""
+    payload: dict = {}
 
     model_config = {"from_attributes": True}

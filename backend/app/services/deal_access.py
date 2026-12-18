@@ -19,6 +19,33 @@ from ..models import Deal, Role, RoleStatusAccess, Status, User
 ADMIN_ROLE = "admin"
 DEFAULT_ROLE = "user"
 SYSTEM_STATUS_CODES = {"open", "complete"}
+# Системный пользователь-владелец заказов, импортированных из Saby:
+# показывает источник заказа; такой заказ не назначен никому,
+# но назначить его может любой сотрудник (взять в работу).
+SABY_SYSTEM_EMAIL = "saby@system.local"
+
+
+def ensure_saby_system_user(session: Session) -> User:
+    """Найти или создать системного пользователя Saby (idempotent)."""
+    user = session.exec(
+        select(User).where(User.email == SABY_SYSTEM_EMAIL)
+    ).first()
+    if user is not None:
+        return user
+    user_role = session.exec(
+        select(Role).where(Role.name == DEFAULT_ROLE)
+    ).first()
+    user = User(
+        email=SABY_SYSTEM_EMAIL,
+        hashed_password="!",
+        role=DEFAULT_ROLE,
+        role_id=user_role.id if user_role is not None else None,
+        last_name="Saby",
+        first_name="",
+    )
+    session.add(user)
+    session.flush()
+    return user
 
 # Воркфлоу Герца: код, название, порядок, цвет.
 # open — заказ создан (ЭЗЗ; при экспедиторе перед ним ПЭ/ЭР),
@@ -128,6 +155,11 @@ def get_permissions(user: User, deal: Deal, session: Session) -> DealPermissions
     can_view = is_owner or is_assigned
     can_edit = is_owner or is_assigned
     can_assign = is_owner
+    # Заказ от Saby (владелец — системный пользователь) не назначен никому:
+    # назначить его (взять в работу) может любой сотрудник.
+    owner = session.get(User, deal.owner_id)
+    if owner is not None and owner.email == SABY_SYSTEM_EMAIL:
+        can_assign = True
 
     # Матрица дополняет базовые права владельца/назначенного.
     if not (can_view and can_edit):
@@ -149,13 +181,18 @@ def get_permissions(user: User, deal: Deal, session: Session) -> DealPermissions
     )
 
 
-def find_deal(deal_id: int, session: Session) -> Deal:
-    """Найти сделку или вернуть 404."""
+def find_deal(deal_id: int, session: Session, include_deleted: bool = False) -> Deal:
+    """Найти сделку или вернуть 404 (удалённая в корзину — тоже 404)."""
     deal = session.get(Deal, deal_id)
     if deal is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Deal not found",
+        )
+    if deal.deleted_at is not None and not include_deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Заказ в корзине",
         )
     return deal
 
@@ -195,7 +232,7 @@ def require_assign(deal_id: int, user: User, session: Session) -> Deal:
 
 def require_delete(deal_id: int, user: User, session: Session) -> Deal:
     """Удалять сделку может только владелец или администратор."""
-    deal = find_deal(deal_id, session)
+    deal = find_deal(deal_id, session, include_deleted=True)
     if not (is_admin(user, session) or deal.owner_id == user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -300,4 +337,8 @@ def seed_roles_statuses(session: Session) -> None:
     # Полная матрица для всех ролей и статусов, включая кастомные.
     for role in session.exec(select(Role)).all():
         ensure_role_access(session, role)
+    session.commit()
+
+    # Системный владелец импортированных из Saby заказов.
+    ensure_saby_system_user(session)
     session.commit()

@@ -7,11 +7,20 @@ QR перевозчика мы не генерируем: его формиру�
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Optional
 
 from sqlmodel import Session, select
 
-from ..models import Deal, DealFields, RoutePoint, TimelineEvent, TransportDocument
+from ..models import (
+    Deal,
+    DealFields,
+    RoutePoint,
+    SyncError,
+    TimelineEvent,
+    TransportDocument,
+    utcnow,
+)
 from ..transport_documents import (
     TRANSPORT_DOC_LABELS,
     scenario_document_types,
@@ -81,6 +90,150 @@ def _tab_rows(session: Session, deal_id: int, tab_key: str) -> list[dict[str, st
                         values.setdefault("_row_id", str(row["id"]))
                     result.append(values)
     return result
+
+
+# --- Требования к транспорту и их проверка при назначении ---
+# Канонические типы кузова: подстрока исходного значения -> каноническое имя.
+_BODY_TYPE_SYNONYMS = (
+    ("седельн", "седельный тягач"),
+    ("тент", "тентованный"),
+    ("рефрижер", "рефрижератор"),
+    ("изотерм", "изотермический"),
+    ("цистерн", "цистерна"),
+    ("самосвал", "самосвал"),
+    ("контейнер", "контейнеровоз"),
+    ("платформ", "платформа"),
+    ("борт", "бортовой"),
+    ("фургон", "фургон"),
+)
+
+
+def _normalize_body_type(value: str) -> str:
+    """Привести тип кузова к каноническому виду («тент» → «тентованный»)."""
+    text = re.sub(r"[^0-9a-zа-я]+", " ", (value or "").casefold().replace("ё", "е"))
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    for needle, canonical in _BODY_TYPE_SYNONYMS:
+        if needle in text:
+            return canonical
+    return text
+
+
+def _parse_capacity_kg(value: str) -> Optional[float]:
+    """Грузоподъёмность в кг из свободной записи («20 т», «15000», «15 000 кг»).
+
+    Голое маленькое число (< 200) считаем тоннами: так люди пишут «20»,
+    а голое число ≥ 200 — уже килограммы, как в автопарке (15000, 1500).
+    """
+    text = (value or "").casefold().replace("\u00a0", " ")
+    match = re.search(r"\d{1,3}(?: \d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?", text)
+    if not match:
+        return None
+    number = float(match.group(0).replace(" ", "").replace(",", "."))
+    if "кг" in text:
+        return number
+    if re.search(r"тонн|(?<![а-яa-z])т(?![а-яa-z])", text):
+        return number * 1000
+    return number * 1000 if number < 200 else number
+
+
+def _format_kg(value: float) -> str:
+    """Число с пробелами между тысячами: 20000 → «20 000»."""
+    return f"{int(value):,}".replace(",", " ")
+
+
+def vehicle_requirement_warnings(
+    requirement: dict[str, str], vehicle: dict[str, str]
+) -> list[str]:
+    """Предупреждения о несоответствии машины требованию заявки.
+
+    Пустое значение с любой стороны не считается несоответствием:
+    сравнивать нечего. Предупреждения не блокируют назначение.
+    """
+    warnings: list[str] = []
+    required_body_raw = (requirement.get("тип_тс") or requirement.get("тип") or "").strip()
+    vehicle_body_raw = (vehicle.get("тип_тс") or vehicle.get("тип") or "").strip()
+    required_body = _normalize_body_type(required_body_raw)
+    vehicle_body = _normalize_body_type(vehicle_body_raw)
+    if required_body and vehicle_body and required_body != vehicle_body:
+        warnings.append(
+            f"Тип кузова не совпадает с требованием: нужно «{required_body_raw}», "
+            f"выбран «{vehicle_body_raw}»."
+        )
+    required_capacity = _parse_capacity_kg(requirement.get("грузоподъемность", ""))
+    vehicle_capacity = _parse_capacity_kg(vehicle.get("грузоподъемность", ""))
+    if (
+        required_capacity is not None
+        and vehicle_capacity is not None
+        and vehicle_capacity < required_capacity
+    ):
+        warnings.append(
+            f"Грузоподъёмность ниже требуемой: нужно не менее "
+            f"{_format_kg(required_capacity)} кг, у выбранного транспорта — "
+            f"{_format_kg(vehicle_capacity)} кг."
+        )
+    return warnings
+
+
+def check_vehicle_against_requirements(
+    session: Session, deal_id: int, vehicle: dict[str, str]
+) -> list[str]:
+    """Проверить машину против всех требований заявки этого заказа."""
+    warnings: list[str] = []
+    for requirement in _tab_rows(session, deal_id, "vehicle_requirements"):
+        for warning in vehicle_requirement_warnings(requirement, vehicle):
+            if warning not in warnings:
+                warnings.append(warning)
+    return warnings
+
+
+def _requirement_label(row: dict[str, str]) -> str:
+    """Короткая подпись требования для списка сделок."""
+    label = (row.get("тип_тс") or row.get("тип") or "").strip()
+    if label:
+        return label
+    capacity = (row.get("грузоподъемность") or "").strip()
+    return f"грузоподъёмность {capacity}" if capacity else ""
+
+
+def _assigned_label(row: dict[str, str]) -> str:
+    """Короткая подпись назначенного транспорта для списка сделок."""
+    plate = (row.get("госномер") or "").strip()
+    ownership = (row.get("тип_владения") or "").strip()
+    if plate and "свой" in ownership.casefold():
+        return f"Свой ({plate})"
+    if plate:
+        return plate
+    vin = (row.get("вин") or "").strip()
+    if vin:
+        return f"VIN {vin}"
+    return (row.get("марка") or "").strip()
+
+
+def transport_summary(session: Session, deal_id: int) -> str:
+    """Строка «Требуется: … → Назначен: …» для списка и карточки сделки."""
+    requirements = _tab_rows(session, deal_id, "vehicle_requirements")
+    assigned_rows = _tab_rows(session, deal_id, "vehicles")
+    # Первая строка может быть служебной заглушкой (только id_трн) — ищем
+    # первую строку с содержательной подписью.
+    required_label = ""
+    for row in requirements:
+        required_label = _requirement_label(row)
+        if required_label:
+            break
+    assigned_label = ""
+    for row in assigned_rows:
+        assigned_label = _assigned_label(row)
+        if assigned_label:
+            break
+    if required_label and assigned_label:
+        return f"Требуется: {required_label} → Назначен: {assigned_label}"
+    if required_label:
+        return f"Требуется: {required_label} → Не назначен"
+    if assigned_label:
+        return f"Назначен: {assigned_label}"
+    return ""
 
 
 def build_payload(session: Session, deal_id: int) -> dict[str, Any]:
@@ -161,6 +314,7 @@ def create_document(
     payload: Optional[dict[str, Any]] = None,
     status: str = "created",
     event_title: str = "",
+    saby_doc_id: Optional[str] = None,
 ) -> TransportDocument:
     """Создать документ и событие таймлайна; вызывающий коммитит."""
     label = TRANSPORT_DOC_LABELS.get(doc_type, doc_type)
@@ -170,6 +324,7 @@ def create_document(
         status=status,
         route_point_id=route_point_id,
         number=number,
+        saby_doc_id=saby_doc_id,
         carrier_driver_row_id=carrier_driver_row_id,
         carrier_name=carrier_name,
         carrier_phone=carrier_phone,
@@ -258,8 +413,86 @@ def send_to_saby(
     document: TransportDocument,
     author_user_id: Optional[int] = None,
 ) -> TransportDocument:
-    """Заглушка отправки в Saby: только смена статуса и событие."""
+    """Отправить документ в Saby (для ЭТрН — с проверкой ключевых полей)."""
     label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+    if document.doc_type == "ETRN":
+        snapshot = build_payload(session, document.deal_id)
+        stored = document.payload or {}
+        route_rows = _tab_rows(session, document.deal_id, "route")
+        unload_point = (
+            stored.get("unload_point")
+            or (route_rows[0].get("точка_выгрузки", "") if route_rows else "")
+            or ""
+        )
+        checks = [
+            (
+                "наименование",
+                (snapshot.get("cargo") or {}).get("наименование", ""),
+                "Не заполнено наименование груза",
+            ),
+            ("точка_загрузки", snapshot.get("load_point", ""), "Не заполнена точка загрузки"),
+            ("точка_выгрузки", unload_point, "Не заполнена точка выгрузки"),
+        ]
+        missing = [(key, msg) for key, value, msg in checks if not str(value).strip()]
+        if missing:
+            for field_key, message in missing:
+                session.add(
+                    SyncError(
+                        deal_id=document.deal_id,
+                        transport_document_id=document.id,
+                        doc_type=document.doc_type,
+                        field_key=field_key,
+                        message=message,
+                    )
+                )
+            session.commit()
+            raise ValueError("; ".join(msg for _, msg in missing))
+
+    # Реальная отправка в Saby (этап 4): создать документ в Saby; для ЭТрН —
+    # попытаться отправить черновик. Подписанная отправка требует УКЭП,
+    # поэтому черновик в Saby — это частичный результат с честным сообщением.
+    from .saby_send import SabySendError, send_document_to_saby
+
+    try:
+        send_result = send_document_to_saby(session, document)
+    except SabySendError as exc:
+        session.add(
+            SyncError(
+                deal_id=document.deal_id,
+                transport_document_id=document.id,
+                doc_type=document.doc_type,
+                field_key="saby_send",
+                message=str(exc),
+            )
+        )
+        session.commit()
+        raise ValueError(str(exc)) from exc
+    if not send_result["sent"]:
+        # Черновик создан и ждёт подписи — предупреждение; а вот упавшая
+        # отправка черновика (HTTP 500 и т.п.) — уже ошибка.
+        session.add(
+            SyncError(
+                deal_id=document.deal_id,
+                transport_document_id=document.id,
+                doc_type=document.doc_type,
+                field_key="saby_send",
+                kind="error" if send_result.get("draft_send_failed") else "warning",
+                message=str(send_result["message"]),
+            )
+        )
+        session.commit()
+        raise ValueError(str(send_result["message"]))
+
+    # Успешная отправка закрывает прошлые ошибки этого документа.
+    for sync_error in session.exec(
+        select(SyncError).where(
+            SyncError.transport_document_id == document.id,
+            SyncError.resolved_at.is_(None),
+        )
+    ).all():
+        sync_error.resolved_at = utcnow()
+        session.add(sync_error)
+
     if document.status != "corrected":
         document.status = "sent_to_saby"
     else:
@@ -328,3 +561,141 @@ def qr_for(document: TransportDocument) -> dict[str, Any]:
             "после регистрации титулов ЭТрН. Мы QR не генерируем."
         ),
     }
+
+
+def _expeditor_doc_type(item: dict[str, Any]) -> Optional[str]:
+    """Тип локального документа по регламенту/названию из Saby."""
+    text = f"{item.get('regulation', '')} {item.get('name', '')}".casefold()
+    if "складск" in text:
+        return None
+    if "поручение" in text:
+        return "PE"
+    if "расписка" in text:
+        return "ER"
+    return None
+
+
+def sync_documents_from_saby(
+    session: Session,
+    deal: Deal,
+    author_user_id: Optional[int] = None,
+    doc_types: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Подтянуть документы контрагентов сделки из Saby по типам.
+
+    Соответствие локальных типов кодам Saby: ЭЗЗ — TransportOrder,
+    ЭТрН — ConsignmentNote, путевой — Waybill, ПЭ/ЭР — ForwarderESD
+    (по регламенту). Договор перевозки кода Saby не имеет — пропускается.
+    Сопоставление — по ИНН контрагентов из полей сделки, без дублей
+    по Saby ID. Для ПЭ/ЭР дополнительно учитывается направление по
+    стороне экспедитора сделки.
+    """
+    from . import saby_import  # локальный импорт: избегаем цикла модулей
+
+    mapping: dict[str, tuple[str, Optional[str]]] = {
+        "EZZ": ("TransportOrder", None),
+        "ETRN": ("ConsignmentNote", None),
+        "EPL": ("Waybill", None),
+        "PE": ("ForwarderESD", "PE"),
+        "ER": ("ForwarderESD", "ER"),
+    }
+    requested = doc_types or list(mapping)
+
+    party_inns = {
+        digits
+        for row in _tab_rows(session, deal.id, "counterparties")
+        if (digits := "".join(ch for ch in row.get("контрагент_инн", "") if ch.isdigit()))
+    }
+    period = saby_import.parse_period(None, None)
+    side = deal.expeditor_side or ""
+
+    existing_saby_ids = {
+        doc.saby_doc_id
+        for doc in session.exec(
+            select(TransportDocument).where(TransportDocument.deal_id == deal.id)
+        ).all()
+        if doc.saby_doc_id
+    }
+
+    found = 0
+    skipped = 0
+    created: list[TransportDocument] = []
+    items_by_code: dict[str, list[dict[str, Any]]] = {}
+    for doc_type in requested:
+        spec = mapping.get(doc_type)
+        if spec is None:
+            continue
+        code, marker = spec
+        if code not in items_by_code:
+            items_by_code[code] = saby_import._load_documents(period, code)
+        for item in items_by_code[code]:
+            if marker in ("PE", "ER"):
+                if _expeditor_doc_type(item) != doc_type:
+                    continue
+                expected_direction = ""
+                if side == "external":
+                    expected_direction = "Исходящий" if doc_type == "PE" else "Входящий"
+                elif side == "us":
+                    expected_direction = "Входящий" if doc_type == "PE" else "Исходящий"
+                item_direction = str(item.get("direction") or "")
+                if expected_direction and item_direction and item_direction != expected_direction:
+                    continue
+            inn = "".join(ch for ch in str(item.get("party_inn") or "") if ch.isdigit())
+            if party_inns and inn not in party_inns:
+                continue
+            found += 1
+            saby_id = str(item.get("id") or "")
+            if not saby_id or saby_id in existing_saby_ids:
+                skipped += 1
+                continue
+            state_name = str(item.get("state") or "")
+            lowered = state_name.casefold()
+            status = (
+                "sent_to_saby"
+                if any(word in lowered for word in ("утвержд", "заверш", "выполнено успешно"))
+                else "created"
+            )
+            document = create_document(
+                session,
+                deal,
+                doc_type=doc_type,
+                author_user_id=author_user_id,
+                number=str(item.get("number") or ""),
+                carrier_name=str(item.get("party_name") or ""),
+                payload={
+                    "saby": {
+                        "id": saby_id,
+                        "number": item.get("number", ""),
+                        "date": item.get("date", ""),
+                        "regulation": item.get("regulation", ""),
+                        "direction": item.get("direction", ""),
+                        "state": state_name,
+                        "party_inn": item.get("party_inn", ""),
+                        "party_name": item.get("party_name", ""),
+                    }
+                },
+                status=status,
+                event_title=f"{TRANSPORT_DOC_LABELS.get(doc_type, doc_type)} получен из Saby",
+                saby_doc_id=saby_id,
+            )
+            created.append(document)
+            existing_saby_ids.add(saby_id)
+
+    session.commit()
+    for document in created:
+        session.refresh(document)
+    return {
+        "found": found,
+        "created": len(created),
+        "skipped": skipped,
+        "expeditor_side": side,
+    }
+
+
+def sync_expeditor_from_saby(
+    session: Session,
+    deal: Deal,
+    author_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Подтянуть только экспедиторские документы (ПЭ/ЭР) контрагентов сделки."""
+    return sync_documents_from_saby(session, deal, author_user_id, ["PE", "ER"])

@@ -35,7 +35,7 @@ TRANSPORT_DOC_ORDER: dict[str, int] = {
 # Статусы транспортного документа.
 TRANSPORT_DOC_STATUSES: dict[str, str] = {
     "created": "Создан",
-    "sent_to_saby": "Отправлен в Saby",
+    "sent_to_saby": "Отправлен",
     "corrected": "Скорректирован",
 }
 

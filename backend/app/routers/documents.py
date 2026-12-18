@@ -14,15 +14,18 @@ from ..auth import get_current_user
 from ..database import get_session
 from ..document_types import DOCUMENT_TYPES
 from ..field_schema import OTHER_TAB_KEY, TAB_BY_KEY
-from ..models import Deal, Document, User, utcnow
+from ..models import Deal, Document, DocumentComment, User, utcnow
 from ..schemas import (
     ChecklistRead,
+    DocumentCommentCreate,
+    DocumentCommentRead,
     DocumentRead,
     DocumentTabUpdate,
     DocumentTextRead,
     DocumentTypeUpdate,
 )
 from ..services import (
+    activity,
     classifier,
     deal_access,
     deal_fields,
@@ -52,6 +55,28 @@ def _get_deal_for_read(deal_id: int, current_user: User, session: Session) -> De
 def _get_owned_deal(deal_id: int, current_user: User, session: Session) -> Deal:
     """Изменение сделки разрешает сервис доступа (владелец, назначенный, admin)."""
     return deal_access.require_edit(deal_id, current_user, session)
+
+
+# Зона загрузки: файл можно кидать в общую кучу карточки сделки — система
+# сама определит тип и разложит по разделу (зеркало DOCUMENT_TYPE_TABS фронта).
+AUTO_TAB_BY_DOC_TYPE: dict[str, str] = {
+    "СТС": "vehicles",
+    "ВУ": "drivers",
+    "Паспорт": "drivers",
+    "ДОПОГ": "drivers",
+    "Анкета": "drivers",
+    "ТТН": "transportations",
+    "CMR": "transportations",
+    "Счёт": "cost",
+    "УПД": "cost",
+    "Корректировка": "cost",
+    "Акт сверки": "cost",
+    "Акт": "cost",
+    "Реквизиты": "counterparties",
+    "Выписка ЕГРН": "counterparties",
+    "Уведомление": "counterparties",
+    "Коммерческое предложение": "counterparties",
+}
 
 
 def _resolve_upload_tab(tab: str) -> str | None:
@@ -106,14 +131,18 @@ def _get_owned_document(
 )
 def upload_documents(
     deal_id: int,
-    tab: str = Query(..., description="Ключ раздела полей или 'other'"),
+    tab: str | None = Query(
+        default=None,
+        description="Ключ раздела полей, 'other' или пусто для автораспределения",
+    ),
     files: list[UploadFile] = File(...),
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> list[Document]:
-    """Загрузить файлы в выбранный раздел: сохранить, распознать, извлечь поля."""
+    """Загрузить файлы: в выбранный раздел или с автораспределением по типу."""
     deal = _get_owned_deal(deal_id, current_user, session)
-    tab_key = _resolve_upload_tab(tab)
+    explicit_tab = _resolve_upload_tab(tab) if tab else None
+    auto_distribute = tab is None
 
     deal_dir = UPLOAD_DIR / str(deal_id)
     deal_dir.mkdir(parents=True, exist_ok=True)
@@ -144,14 +173,18 @@ def upload_documents(
             ocr_text,
             DOCUMENT_TYPES,
             filename=original_name,
-            tab_key=tab_key,
+            tab_key=explicit_tab,
+        )
+        # Без явной вкладки раздел определяет тип документа.
+        document_tab = (
+            AUTO_TAB_BY_DOC_TYPE.get(result["type"]) if auto_distribute else explicit_tab
         )
         document = Document(
             deal_id=deal.id,
             doc_type=result["type"],
             filename=original_name,
             file_path=str(file_path),
-            tab_key=tab_key,
+            tab_key=document_tab,
             ocr_text=ocr_text or None,
             confidence=result["confidence"],
             doc_type_source=result.get("source", "ocr"),
@@ -164,14 +197,31 @@ def upload_documents(
     for document in created:
         session.refresh(document)
 
-    # Документ дополняет только тот раздел, в который он загружен.
-    # Документы из «Другое» поля не изменяют.
-    if tab_key:
-        for document in created:
+    # Документ дополняет только свой раздел; из «Другого» поля не меняются.
+    for document in created:
+        if document.tab_key:
             try:
-                deal_fields.merge_document(session, deal.id, document, tab_key)
+                deal_fields.merge_document(
+                    session, deal.id, document, document.tab_key
+                )
             except Exception:
                 logger.exception("Не удалось извлечь поля из документа %s", document.id)
+
+    # Журнал действий: загрузка каждого файла — в историю заказа.
+    for document in created:
+        section = (
+            TAB_BY_KEY.get(document.tab_key, {}).get("label", document.tab_key)
+            if document.tab_key
+            else "Без раздела"
+        )
+        activity.log_activity(
+            session, deal.id, current_user,
+            title=f"Загружен документ «{document.filename}»",
+            description=f"Раздел: {section} · тип: {document.doc_type or '—'}",
+            payload={"document_id": document.id, "tab": document.tab_key or ""},
+        )
+    if created:
+        session.commit()
 
     return created
 
@@ -190,6 +240,75 @@ def list_documents(
         .order_by(Document.uploaded_at)
     ).all()
     return list(documents)
+
+
+@router.get(
+    "/deals/{deal_id}/documents/{document_id}/comments",
+    response_model=list[DocumentCommentRead],
+)
+def list_document_comments(
+    deal_id: int,
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[DocumentComment]:
+    """Комментарии сотрудников к документу сделки."""
+    _get_deal_for_read(deal_id, current_user, session)
+    document = _find_document(document_id, session)
+    if document.deal_id != deal_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Документ не найден"
+        )
+    return list(
+        session.exec(
+            select(DocumentComment)
+            .where(DocumentComment.document_id == document_id)
+            .order_by(DocumentComment.created_at, DocumentComment.id)
+        ).all()
+    )
+
+
+@router.post(
+    "/deals/{deal_id}/documents/{document_id}/comments",
+    response_model=DocumentCommentRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_document_comment(
+    deal_id: int,
+    document_id: int,
+    payload: DocumentCommentCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> DocumentComment:
+    """Добавить комментарий к документу сделки."""
+    deal = _get_owned_deal(deal_id, current_user, session)
+    document = _find_document(document_id, session)
+    if document.deal_id != deal_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Документ не найден"
+        )
+    text = (payload.text or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Текст комментария пустой"
+        )
+    comment = DocumentComment(
+        deal_id=deal.id,
+        document_id=document.id,
+        author_id=current_user.id,
+        author_email=current_user.email,
+        text=text,
+    )
+    session.add(comment)
+    activity.log_activity(
+        session, deal.id, current_user,
+        title=f"Комментарий к документу «{document.filename}»",
+        description=text,
+        payload={"document_id": document.id},
+    )
+    session.commit()
+    session.refresh(comment)
+    return comment
 
 
 @router.get("/deals/{deal_id}/checklist", response_model=ChecklistRead)
@@ -318,11 +437,19 @@ def update_document_type(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Неизвестный тип документа",
         )
+    old_type = document.doc_type or "—"
     document.doc_type = payload.doc_type
     document.doc_type_source = "manual"
     document.doc_type_manual = True
     document.confidence = 1.0
     session.add(document)
+    if old_type != payload.doc_type:
+        activity.log_activity(
+            session, document.deal_id, current_user,
+            title=f"Изменён тип документа «{document.filename}»",
+            description=f"{old_type} → {payload.doc_type}",
+            payload={"document_id": document.id},
+        )
     session.commit()
     session.refresh(document)
     return document
@@ -344,6 +471,13 @@ def update_document_tab(
     document = _get_owned_document(document_id, current_user, session)
     tab_key = _resolve_upload_tab(payload.tab)
 
+    def _section_label(key: str | None) -> str:
+        if not key:
+            return "Без раздела"
+        tab = TAB_BY_KEY.get(key)
+        return str(tab.get("label") or key) if tab else key
+
+    old_label = _section_label(document.tab_key)
     document.tab_key = tab_key
     session.add(document)
     session.commit()
@@ -357,6 +491,16 @@ def update_document_tab(
                 "Не удалось извлечь поля из документа %s при переносе", document.id
             )
 
+    new_label = _section_label(tab_key)
+    if old_label != new_label:
+        activity.log_activity(
+            session, document.deal_id, current_user,
+            title=f"Документ «{document.filename}» перенесён в раздел",
+            description=f"{old_label} → {new_label}",
+            payload={"document_id": document.id, "tab": tab_key or ""},
+        )
+        session.commit()
+
     return document
 
 
@@ -368,11 +512,18 @@ def delete_document(
 ) -> dict[str, bool]:
     """Удалить документ и его файл с диска."""
     document = _get_owned_document(document_id, current_user, session)
+    deal_id = document.deal_id
+    filename = document.filename
 
     file_path = Path(document.file_path)
     if file_path.exists():
         file_path.unlink()
 
     session.delete(document)
+    activity.log_activity(
+        session, deal_id, current_user,
+        title=f"Удалён документ «{filename}»",
+        payload={"document_id": document_id},
+    )
     session.commit()
     return {"ok": True}

@@ -1,40 +1,169 @@
 """Импорт контрагентов из входящих документов Saby в поля сделки.
 
-Модули saby_client и saby_incoming лежат в корне репозитория, поэтому
-добавляем корень в sys.path: backend запускается из каталога backend.
+Модули saby_client и saby_incoming лежат в папке saby/ корня репозитория,
+поэтому добавляем её в sys.path: backend запускается из каталога backend.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+SABY_DIR = REPO_ROOT / "saby"
+if str(SABY_DIR) not in sys.path:
+    sys.path.insert(0, str(SABY_DIR))
 
 from saby_client import SabyError, call_saby_method, get_saby_token, has_real_credentials  # noqa: E402
 from saby_incoming import (  # noqa: E402
     DOCUMENT_TYPES,
     collect_counterparties,
     default_period,
+    enrich_party,
     fetch_documents,
 )
 
+from ..database import engine  # noqa: E402
+from ..models import Deal, SabyCacheEntry, Status, SyncError, TransportDocument, utcnow  # noqa: E402
+from ..transport_documents import TRANSPORT_DOC_LABELS  # noqa: E402
 from . import deal_fields  # noqa: E402
+from . import transport as transport_service  # noqa: E402
+from .activity import log_activity  # noqa: E402
+from .deal_access import ensure_saby_system_user  # noqa: E402
 
 TAB_KEY = "counterparties"
+# Кэш Saby считается свежим это время; старше — отдаём сразу из кэша
+# и обновляем в фоне, чтобы страница не ждала ответов SBI.
 CACHE_TTL_SECONDS = 15 * 60
-_cache: dict[str, Any] = {"key": None, "at": 0.0, "items": []}
-_docs_cache: dict[str, Any] = {"key": None, "at": 0.0, "items": []}
+_mem_cache: dict[str, tuple[float, Any]] = {}
+_fetch_lock = threading.Lock()
+_refresh_lock = threading.Lock()
+_refreshing: set[str] = set()
+
+
+def _age_seconds(value: Any) -> float:
+    """Возраст отметки времени с учётом наивных дат SQLite."""
+    if not isinstance(value, dt.datetime):
+        return float("inf")
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
+    return (utcnow() - value).total_seconds()
+
+
+def _mem_get(key: str) -> Optional[Any]:
+    """Свежая запись из кэша в памяти процесса."""
+    item = _mem_cache.get(key)
+    if item is None:
+        return None
+    at, payload = item
+    if time.monotonic() - at >= CACHE_TTL_SECONDS:
+        return None
+    return payload
+
+
+def _mem_put(key: str, payload: Any) -> None:
+    """Положить ответ в кэш памяти."""
+    _mem_cache[key] = (time.monotonic(), payload)
+
+
+def _db_get(session: Session, key: str) -> Optional[tuple[Any, Any]]:
+    """Запись из постоянного кэша БД: (payload, момент загрузки)."""
+    entry = session.get(SabyCacheEntry, key)
+    if entry is None:
+        return None
+    return entry.payload, entry.fetched_at
+
+
+def _db_put(session: Session, key: str, payload: Any) -> None:
+    """Сохранить ответ в постоянный кэш."""
+    entry = session.get(SabyCacheEntry, key)
+    if entry is None:
+        entry = SabyCacheEntry(cache_key=key)
+    entry.payload = payload
+    entry.fetched_at = utcnow()
+    session.add(entry)
+    session.commit()
+
+
+def _schedule_refresh(key: str, loader: Callable[[], Any]) -> None:
+    """Запустить фоновое обновление кэша по ключу (один поток на ключ)."""
+    with _refresh_lock:
+        if key in _refreshing:
+            return
+        _refreshing.add(key)
+
+    def run() -> None:
+        try:
+            with _fetch_lock:
+                payload = loader()
+                with Session(engine) as session:
+                    _db_put(session, key, payload)
+                _mem_put(key, payload)
+        except Exception:  # noqa: BLE001 — старый кэш остаётся, обновим позже
+            pass
+        finally:
+            with _refresh_lock:
+                _refreshing.discard(key)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _cached(
+    key: str,
+    loader: Callable[[], Any],
+    refresh: bool = False,
+    session: Optional[Session] = None,
+) -> Any:
+    """Отдать ответ Saby из кэша или загрузить и сохранить.
+
+    Порядок: свежий кэш в памяти → постоянный кэш БД. Если запись в БД
+    устарела, возвращаем её сразу и обновляем в фоне. При отсутствии
+    записи или явном refresh загружаем синхронно (один запрос на ключ,
+    даже если несколько вкладок браузера спросили одновременно).
+    """
+    if session is None:
+        with Session(engine) as own_session:
+            return _cached(key, loader, refresh, own_session)
+
+    if not refresh:
+        memorized = _mem_get(key)
+        if memorized is not None:
+            return memorized
+        stored = _db_get(session, key)
+        if stored is not None:
+            payload, fetched_at = stored
+            _mem_put(key, payload)
+            if _age_seconds(fetched_at) >= CACHE_TTL_SECONDS:
+                _schedule_refresh(key, loader)
+            return payload
+
+    with _fetch_lock:
+        if not refresh:
+            # Пока ждали блокировку, другой запрос мог заполнить кэш.
+            memorized = _mem_get(key)
+            if memorized is not None:
+                return memorized
+            stored = _db_get(session, key)
+            if stored is not None:
+                payload, _ = stored
+                _mem_put(key, payload)
+                return payload
+        payload = loader()
+        _db_put(session, key, payload)
+        _mem_put(key, payload)
+        return payload
 
 
 def parse_period(date_from: str | None, date_to: str | None) -> tuple[str, str]:
@@ -49,29 +178,25 @@ def parse_period(date_from: str | None, date_to: str | None) -> tuple[str, str]:
     return values
 
 
+def _load_counterparties(period: tuple[str, str]) -> list[dict[str, Any]]:
+    """Загрузить контрагентов из Saby без кэша."""
+    token = get_saby_token(use_mock=False)
+    return collect_counterparties(token, period[0], period[1], enrich=True)
+
+
 def list_counterparties(
     date_from: str | None = None,
     date_to: str | None = None,
     refresh: bool = False,
+    session: Optional[Session] = None,
 ) -> list[dict[str, Any]]:
-    """Получить контрагентов входящих документов с коротким кэшем."""
+    """Получить контрагентов входящих документов (кэш БД, обновление в фоне)."""
     if not has_real_credentials():
         raise SabyError("Нет ключей Saby: заполните .saby.local.json")
 
     period = parse_period(date_from, date_to)
-    key = "|".join(period)
-    fresh = (
-        not refresh
-        and _cache["key"] == key
-        and time.monotonic() - _cache["at"] < CACHE_TTL_SECONDS
-    )
-    if fresh:
-        return _cache["items"]
-
-    token = get_saby_token(use_mock=False)
-    items = collect_counterparties(token, period[0], period[1], enrich=True)
-    _cache.update({"key": key, "at": time.monotonic(), "items": items})
-    return items
+    key = "counterparties|v2|" + "|".join(period)
+    return _cached(key, lambda: _load_counterparties(period), refresh, session)
 
 
 def to_deal_row(party: dict[str, Any]) -> dict[str, str]:
@@ -89,6 +214,8 @@ def to_deal_row(party: dict[str, Any]) -> dict[str, str]:
         "контрагент_кпп": party.get("kpp") or "",
         "контрагент_адрес": party.get("address") or "",
         "контрагент_телефон": party.get("phone") or "",
+        # Импортировано из Saby — роутинг этого контрагента идёт через СБИС.
+        "контрагент_оператор_эдо": "СБИС",
     }
 
 
@@ -105,11 +232,515 @@ def import_to_deal(
     if not wanted:
         return 0
 
-    candidates = list_counterparties(date_from, date_to, refresh)
+    candidates = list_counterparties(date_from, date_to, refresh, session=session)
     rows = [to_deal_row(party) for party in candidates if party.get("inn") in wanted]
     if not rows:
         return 0
     return deal_fields.merge_external_rows(session, deal_id, TAB_KEY, rows)
+
+
+def _parse_saby_date(value: object) -> Optional[dt.datetime]:
+    """Дата документа Saby (ДД.ММ.ГГГГ и варианты) в datetime или None."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in (
+        "%d.%m.%Y",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M",
+        "%Y-%m-%d",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ):
+        try:
+            return dt.datetime.strptime(text[:19], fmt).replace(
+                tzinfo=dt.timezone.utc
+            )
+        except ValueError:
+            continue
+    return None
+
+
+def _saby_state_is_final(state: object) -> bool:
+    """Состояние Saby означает принятый/завершённый документ."""
+    lowered = str(state or "").casefold()
+    return any(
+        word in lowered for word in ("утвержд", "заверш", "выполнено успешно")
+    )
+
+
+def _nested_name(record: dict[str, Any], key: str) -> str:
+    """Название вложенного объекта карточки Saby (Действие/Состояние)."""
+    value = record.get(key)
+    return str(value.get("Название") or "") if isinstance(value, dict) else ""
+
+
+def _event_key(event: dict[str, Any]) -> str:
+    """Стабильный ключ события хода документа для дедупликации."""
+    executor = event.get("Исполнитель") if isinstance(event.get("Исполнитель"), dict) else {}
+    parts = [
+        str(event.get("Название") or ""),
+        _nested_name(event, "Действие"),
+        _nested_name(event, "Состояние"),
+        str(event.get("ДатаВремя") or ""),
+        " ".join(
+            str((executor or {}).get(part) or "")
+            for part in ("Фамилия", "Имя", "Отчество")
+        ).strip(),
+    ]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+def _is_important_saby_event(event: dict[str, Any]) -> bool:
+    """Осмысленное событие хода (не служебное) — зеркало фронтальной фильтрации."""
+    if _nested_name(event, "Действие"):
+        return True
+    text = " ".join(
+        [
+            str(event.get("Название") or ""),
+            _nested_name(event, "Действие"),
+            _nested_name(event, "Состояние"),
+            str(event.get("Комментарий") or ""),
+        ]
+    ).lower()
+    return any(
+        word in text
+        for word in ("ошиб", "отклон", "отказ", "не обработан", "требуется", "не удалось")
+    )
+
+
+def _find_qr_url(node: object) -> str:
+    """Найти ссылку на QR в карточке Saby (ключ или значение со словом qr)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if (
+                "qr" in str(key).casefold()
+                and isinstance(value, str)
+                and value.startswith("http")
+            ):
+                return value
+            found = _find_qr_url(value)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _find_qr_url(value)
+            if found:
+                return found
+    elif isinstance(node, str) and node.startswith("http") and "qr" in node.casefold():
+        return node
+    return ""
+
+
+def import_application_deals(session: Session, importing_user) -> dict[str, Any]:
+    """Импортировать заявки (TransportOrder) из Saby как новые заказы.
+
+    Каждый новый документ Saby становится заказом: владелец — системный
+    пользователь Saby, назначенного нет (бейджик NEW в интерфейсе),
+    контрагент заявки заполняется автоматически, а сама заявка — она же
+    внутренний документ ЭЗЗ этого заказа (одна сущность, без дублей).
+    Уже импортированные документы при повторной проверке сравниваются
+    со свежими из Saby: расхождения заводятся как конфликты (SyncError),
+    которые пользователь разрешает в карточке (оставить/принять из Saby).
+    """
+    if not has_real_credentials():
+        raise SabyError("Нет ключей Saby: заполните .saby.local.json")
+    period = parse_period(None, None)
+    items = _load_documents(period, "TransportOrder")
+
+    saby_user = ensure_saby_system_user(session)
+    open_status = session.exec(
+        select(Status).where(Status.code == "open")
+    ).first()
+    existing_deals = {
+        deal.saby_doc_id: deal
+        for deal in session.exec(
+            select(Deal).where(Deal.saby_doc_id.is_not(None))
+        ).all()
+        if deal.saby_doc_id
+    }
+
+    token: Optional[str] = None
+
+    def enriched_row(item: dict[str, Any]) -> dict[str, str]:
+        """Строка контрагента-заказчика из свежей заявки (с обогащением)."""
+        nonlocal token
+        party = {
+            "inn": str(item.get("party_inn") or ""),
+            "kpp": str(item.get("party_kpp") or ""),
+            "name": str(item.get("party_name") or ""),
+            "full_name": str(item.get("party_name") or ""),
+            "address": "",
+            "kind": "ЮЛ" if item.get("party_kpp") else "",
+            "edo_id": "",
+        }
+        try:
+            if token is None:
+                token = get_saby_token(use_mock=False)
+            party = enrich_party(token, party)
+        except Exception:
+            pass  # реквизиты уточнить не удалось — оставляем как есть
+        row = to_deal_row(party)
+        row["контрагент_роль"] = "Заказчик"
+        return row
+
+    def stored_counterparty(deal_id: int) -> tuple[str, dict[str, str]]:
+        """(id строки, значения) контрагента-заказчика из полей заказа."""
+        record = deal_fields.get_or_create(session, deal_id)
+        rows = ((record.rows or {}).get("tabs") or {}).get(TAB_KEY) or []
+        fallback: tuple[str, dict[str, str]] = ("", {})
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            values = {
+                key: str(entry.get("value") or "")
+                for key, entry in (row.get("values") or {}).items()
+                if isinstance(entry, dict) and entry.get("value")
+            }
+            if not values:
+                continue
+            if values.get("контрагент_роль", "").strip().casefold() == "заказчик":
+                return str(row.get("id") or ""), values
+            if not fallback[1]:
+                fallback = (str(row.get("id") or ""), values)
+        return fallback
+
+    created_ids: list[int] = []
+    skipped = 0
+    conflicts = 0
+    for item in items:
+        saby_doc_id = str(item.get("id") or "")
+        number = str(item.get("number") or "")
+        if not saby_doc_id:
+            skipped += 1
+            continue
+
+        if saby_doc_id in existing_deals:
+            # Повторная проверка: сравниваем свежее из Saby с сохранённым.
+            skipped += 1
+            deal = existing_deals[saby_doc_id]
+            fresh = enriched_row(item)
+            _row_id, stored = stored_counterparty(deal.id)
+            if stored:
+                checks = [
+                    (
+                        "контрагент_название"
+                        if "контрагент_название" in stored
+                        else "контрагент_фио",
+                        fresh.get("контрагент_название")
+                        or fresh.get("контрагент_фио")
+                        or "",
+                        stored.get("контрагент_название")
+                        or stored.get("контрагент_фио")
+                        or "",
+                        "название контрагента",
+                    ),
+                    (
+                        "контрагент_инн",
+                        fresh.get("контрагент_инн") or "",
+                        stored.get("контрагент_инн") or "",
+                        "ИНН контрагента",
+                    ),
+                ]
+                ezz_doc = session.exec(
+                    select(TransportDocument).where(
+                        TransportDocument.deal_id == deal.id,
+                        TransportDocument.saby_doc_id == saby_doc_id,
+                    )
+                ).first()
+                changed = False
+                for field_key, fresh_value, stored_value, label in checks:
+                    if not fresh_value or fresh_value == stored_value:
+                        continue
+                    for old in session.exec(
+                        select(SyncError).where(
+                            SyncError.deal_id == deal.id,
+                            SyncError.field_key == field_key,
+                            SyncError.resolved_at.is_(None),
+                        )
+                    ).all():
+                        old.resolved_at = utcnow()
+                        session.add(old)
+                    session.add(
+                        SyncError(
+                            deal_id=deal.id,
+                            transport_document_id=ezz_doc.id if ezz_doc else None,
+                            doc_type="EZZ",
+                            field_key=field_key,
+                            message=(
+                                f"Конфликт с Saby по полю «{label}»: "
+                                f"в Saby — «{fresh_value}», в заказе — «{stored_value}». "
+                                "Выберите ниже: оставить наше значение или принять из Saby."
+                            ),
+                        )
+                    )
+                    conflicts += 1
+                    changed = True
+                if changed:
+                    session.commit()
+            # Догрузить содержимое заявки тем, у кого импорт был до разбора
+            # XML (идемпотентно, ручные правки не перетираются).
+            try:
+                pull_transport_order_fields(session, deal.id, saby_doc_id)
+            except Exception:  # noqa: BLE001 — проверка не должна падать из-за XML
+                pass
+            continue
+
+        title = (
+            f"Заявка Saby №{number}"
+            if number
+            else (str(item.get("name") or "").strip() or "Заявка Saby")
+        )
+        deal = Deal(
+            title=title,
+            owner_id=saby_user.id,
+            assigned_to_id=None,
+            status="open",
+            status_id=open_status.id if open_status is not None else None,
+            carrier_type="own",
+            has_expeditor=False,
+            takes_ownership=False,
+            source="saby",
+            saby_doc_id=saby_doc_id,
+            created_at=_parse_saby_date(item.get("date")) or utcnow(),
+        )
+        session.add(deal)
+        session.flush()
+
+        party_inn = str(item.get("party_inn") or "")
+        party_name = str(item.get("party_name") or "")
+        if party_inn or party_name:
+            deal_fields.merge_external_rows(
+                session, deal.id, TAB_KEY, [enriched_row(item)]
+            )
+
+        # Заявка — она же внутренний документ ЭЗЗ этого заказа.
+        transport_service.create_document(
+            session,
+            deal,
+            doc_type="EZZ",
+            author_user_id=importing_user.id if importing_user else None,
+            number=number,
+            carrier_name=party_name,
+            payload={
+                "saby": {
+                    "id": saby_doc_id,
+                    "number": number,
+                    "date": item.get("date", ""),
+                    "state": item.get("state", ""),
+                    "type_name": item.get("type_name", ""),
+                    "party_inn": party_inn,
+                    "party_name": party_name,
+                }
+            },
+            status="sent_to_saby" if _saby_state_is_final(item.get("state")) else "created",
+            event_title="Заказ-заявка (ЭЗЗ) получен из Saby",
+            saby_doc_id=saby_doc_id,
+        )
+
+        # Содержимое заявки (груз, пункты, требуемый транспорт) — из XML
+        # вложения: список документов эти поля не отдаёт.
+        try:
+            pull_transport_order_fields(session, deal.id, saby_doc_id)
+        except Exception:  # noqa: BLE001 — импорт не должен падать из-за XML
+            pass
+
+        log_activity(
+            session,
+            deal.id,
+            importing_user,
+            title=(
+                f"Заказ создан из заявки Saby №{number}"
+                if number
+                else "Заказ создан из заявки Saby"
+            ),
+            description=(
+                f"Документ Saby: {item.get('type_name', '')} · "
+                f"состояние: {item.get('state', '')} · источник: Saby"
+            ).strip(" ·"),
+        )
+        session.commit()
+        created_ids.append(deal.id)
+        existing_deals[saby_doc_id] = deal
+
+    return {
+        "found": len(items),
+        "created": len(created_ids),
+        "created_ids": created_ids,
+        "skipped": skipped,
+        "conflicts": conflicts,
+    }
+
+
+def refresh_document_from_saby(session: Session, document: TransportDocument) -> dict[str, Any]:
+    """Обновить один транспортный документ из Saby: состояние, ход, QR.
+
+    Новые события хода документа (подписания сторон и т.п.) дописываются
+    в историю заказа один раз (дедупликация по ключу события в payload).
+    Подтверждение заявки перевозчиком (ЭЗЗ) автоматически двигает заказ
+    в статус «Перевозчик подтвердил», если он ещё на более раннем шаге.
+    """
+    if not document.saby_doc_id:
+        raise ValueError("У документа нет Saby ID — обновлять нечего")
+    detail = get_document_detail(document.saby_doc_id, refresh=True, session=session)
+    raw = detail.get("raw") or {}
+    events_raw = raw.get("Событие") if isinstance(raw, dict) else []
+    if not isinstance(events_raw, list):
+        events_raw = []
+
+    label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+    payload: dict[str, Any] = dict(document.payload or {})
+    seen: list[str] = list(payload.get("saby_seen_events") or [])
+    seen_set = set(seen)
+    new_events: list[dict[str, Any]] = []
+    for event in events_raw:
+        if not isinstance(event, dict) or not _is_important_saby_event(event):
+            continue
+        key = _event_key(event)
+        if key in seen_set:
+            continue
+        seen_set.add(key)
+        seen.append(key)
+        new_events.append(event)
+
+    executor = ""
+    for event in new_events:
+        action = _nested_name(event, "Действие")
+        title_text = str(event.get("Название") or "")
+        exec_rec = event.get("Исполнитель") if isinstance(event.get("Исполнитель"), dict) else {}
+        executor = " ".join(
+            str((exec_rec or {}).get(part) or "")
+            for part in ("Фамилия", "Имя", "Отчество")
+        ).strip()
+        comment = str(event.get("Комментарий") or "")
+        description = " · ".join(
+            part
+            for part in (
+                str(event.get("ДатаВремя") or ""),
+                executor,
+                _nested_name(event, "Состояние"),
+                "" if comment.startswith("УИД ") else comment,
+            )
+            if part
+        )
+        log_activity(
+            session,
+            document.deal_id,
+            None,
+            title=f"{label} в Saby: {action or title_text or 'событие'}",
+            description=description,
+            event_type="saby_progress",
+            transport_document_id=document.id,
+            payload={"saby_event_key": _event_key(event), "executor": executor},
+        )
+
+    state = str(detail.get("state") or "")
+    saby_info = dict(payload.get("saby") or {}) if isinstance(payload.get("saby"), dict) else {}
+    saby_info.update(
+        {
+            "id": document.saby_doc_id,
+            "number": detail.get("number") or saby_info.get("number", ""),
+            "date": detail.get("date") or saby_info.get("date", ""),
+            "state": state,
+            "last_refresh_at": utcnow().isoformat(),
+        }
+    )
+    payload["saby"] = saby_info
+    payload["saby_seen_events"] = seen
+
+    qr_url = _find_qr_url(raw)
+    if qr_url:
+        document.saby_qr_url = qr_url
+
+    if _saby_state_is_final(state):
+        if document.status != "corrected":
+            document.status = "sent_to_saby"
+        else:
+            payload["sent_to_saby"] = True
+    document.payload = payload
+    session.add(document)
+
+    # Автостатус: перевозчик подтвердил заявку ЭЗЗ — двигаем заказ вперёд.
+    auto_moved_to: Optional[str] = None
+    confirm_text = " ".join(
+        " ".join(
+            str(event.get(part) or "")
+            for part in ("Название", "Комментарий")
+        )
+        + " "
+        + _nested_name(event, "Действие")
+        + " "
+        + _nested_name(event, "Состояние")
+        for event in new_events
+    ).lower()
+    if document.doc_type == "EZZ" and "подтвержд" in confirm_text:
+        deal = session.get(Deal, document.deal_id)
+        target = session.exec(
+            select(Status).where(Status.code == "carrier_confirmed")
+        ).first()
+        current = (
+            session.get(Status, deal.status_id)
+            if deal is not None and deal.status_id is not None
+            else None
+        )
+
+        if (
+            deal is not None
+            and target is not None
+            and (current is None or current.sort_order < target.sort_order)
+        ):
+            deal.status_id = target.id
+            deal.status = "open"
+            deal.updated_at = utcnow()
+            session.add(deal)
+            log_activity(
+                session,
+                deal.id,
+                None,
+                title="Статус изменён автоматически по событию Saby",
+                description="Перевозчик подтвердил заявку (ЭЗЗ).",
+                event_type="saby_progress",
+                transport_document_id=document.id,
+            )
+            auto_moved_to = "carrier_confirmed"
+
+    session.commit()
+    session.refresh(document)
+    return {
+        "document_id": document.id,
+        "status": document.status,
+        "state": state,
+        "new_events": len(new_events),
+        "auto_moved_to": auto_moved_to,
+    }
+
+
+def refresh_pending_documents(session: Session, limit: int = 10) -> int:
+    """Фоново обновить документы, ещё не принятые в Saby (ожидают подписания).
+
+    Вызывается поллером раз в минуту: тянет свежий ход из Saby, новые
+    события пишутся в историю заказа, принятые помечаются sent_to_saby,
+    подтверждение ЭЗЗ перевозчиком может автоматически двинуть статус.
+    Ошибки по одному документу не прерывают остальные.
+    """
+    documents = session.exec(
+        select(TransportDocument)
+        .where(
+            TransportDocument.saby_doc_id.is_not(None),
+            TransportDocument.status == "created",
+        )
+        .limit(limit)
+    ).all()
+    for document in documents:
+        try:
+            refresh_document_from_saby(session, document)
+        except Exception:
+            continue
+    # Возвращаем, сколько документов было в ожидании: поллер по этому
+    # решает, как часто просыпаться (нет ожидающих — реже).
+    return len(documents)
 
 
 def _fetch_documents(
@@ -127,13 +758,50 @@ def _fetch_documents(
     )
 
 
+def _load_documents(
+    period: tuple[str, str],
+    type_code: str | None = None,
+) -> list[dict[str, Any]]:
+    """Загрузить и нормализовать документы Saby без кэша."""
+    docs = _fetch_documents(period[0], period[1], type_code)
+    items = []
+    seen: set[str] = set()
+    for doc in docs:
+        doc_id = str(doc.get("id", ""))
+        if doc_id and doc_id in seen:
+            continue
+        seen.add(doc_id)
+        party = doc.get("party") or {}
+        raw = doc.get("raw") or {}
+        regulation = raw.get("Регламент") or {}
+        items.append(
+            {
+                "id": doc_id,
+                "type": doc.get("type", ""),
+                "type_name": doc.get("type_name", ""),
+                "number": doc.get("number", ""),
+                "date": doc.get("date", ""),
+                "state": doc.get("state", ""),
+                "name": raw.get("Название", "") or "",
+                "party_name": party.get("name", ""),
+                "party_inn": party.get("inn", ""),
+                "party_kpp": party.get("kpp", ""),
+                "direction": doc.get("direction", ""),
+                "regulation": regulation.get("Название", "") if isinstance(regulation, dict) else "",
+            }
+        )
+    items.sort(key=lambda item: (item["date"], item["type_name"]), reverse=True)
+    return items
+
+
 def list_documents(
     date_from: str | None = None,
     date_to: str | None = None,
     type_code: str | None = None,
     refresh: bool = False,
+    session: Optional[Session] = None,
 ) -> list[dict[str, Any]]:
-    """Документы Saby за период с коротким кэшем.
+    """Документы Saby за период: постоянный кэш, обновление в фоне.
 
     Возвращает нормализованные записи: идентификатор, тип, номер, дата,
     состояние, название документа и контрагент (имя и ИНН).
@@ -142,44 +810,23 @@ def list_documents(
         raise SabyError("Нет ключей Saby: заполните .saby.local.json")
 
     period = parse_period(date_from, date_to)
-    key = "|".join(period) + "|" + (type_code or "*")
-    fresh = (
-        not refresh
-        and _docs_cache["key"] == key
-        and time.monotonic() - _docs_cache["at"] < CACHE_TTL_SECONDS
+    key = "documents|v2|" + "|".join(period) + "|" + (type_code or "*")
+    return _cached(
+        key,
+        lambda: _load_documents(period, type_code),
+        refresh,
+        session,
     )
-    if fresh:
-        return _docs_cache["items"]
-
-    docs = _fetch_documents(period[0], period[1], type_code)
-    items = []
-    for doc in docs:
-        party = doc.get("party") or {}
-        items.append(
-            {
-                "id": doc.get("id", ""),
-                "type": doc.get("type", ""),
-                "type_name": doc.get("type_name", ""),
-                "number": doc.get("number", ""),
-                "date": doc.get("date", ""),
-                "state": doc.get("state", ""),
-                "name": (doc.get("raw") or {}).get("Название", "") or "",
-                "party_name": party.get("name", ""),
-                "party_inn": party.get("inn", ""),
-            }
-        )
-    items.sort(key=lambda item: (item["date"], item["type_name"]), reverse=True)
-    _docs_cache.update({"key": key, "at": time.monotonic(), "items": items})
-    return items
 
 
 def list_document_types(
     date_from: str | None = None,
     date_to: str | None = None,
     refresh: bool = False,
+    session: Optional[Session] = None,
 ) -> list[dict[str, Any]]:
     """Типы документов Saby, доступные приложению, с количеством документов."""
-    documents = list_documents(date_from, date_to, None, refresh)
+    documents = list_documents(date_from, date_to, None, refresh, session=session)
     counts: dict[str, int] = {}
     for doc in documents:
         counts[doc["type"]] = counts.get(doc["type"], 0) + 1
@@ -193,10 +840,8 @@ def list_document_types(
     return result
 
 
-def get_document_detail(document_id: str) -> dict[str, Any]:
-    """Карточка документа Saby через СБИС.ПрочитатьДокумент."""
-    if not has_real_credentials():
-        raise SabyError("Нет ключей Saby: заполните .saby.local.json")
+def _load_document_detail(document_id: str) -> dict[str, Any]:
+    """Прочитать карточку документа в Saby без кэша."""
     token = get_saby_token(use_mock=False)
     card = call_saby_method(
         token,
@@ -219,6 +864,18 @@ def get_document_detail(document_id: str) -> dict[str, Any]:
         "party_inn": party.get("ИНН") or "",
         "raw": card,
     }
+
+
+def get_document_detail(
+    document_id: str,
+    refresh: bool = False,
+    session: Optional[Session] = None,
+) -> dict[str, Any]:
+    """Карточка документа Saby: постоянный кэш, обновление в фоне."""
+    if not has_real_credentials():
+        raise SabyError("Нет ключей Saby: заполните .saby.local.json")
+    key = f"detail|{document_id}"
+    return _cached(key, lambda: _load_document_detail(document_id), refresh, session)
 
 
 def download_document_file(document_id: str, kind: str) -> tuple[bytes, str, str]:
@@ -276,6 +933,206 @@ def download_document_file(document_id: str, kind: str) -> tuple[bytes, str, str
         filename = f"Документ_{number}_{date}_xml.zip"
         media_type = "application/zip"
     return data, filename, media_type
+
+
+def _local_tag(tag: str) -> str:
+    """Имя тега без пространства имён (для разбора XML вложений Saby)."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def _first_element(root: ET.Element, name: str) -> Optional[ET.Element]:
+    """Первый элемент с локальным именем name в дереве документа."""
+    for element in root.iter():
+        if _local_tag(element.tag) == name:
+            return element
+    return None
+
+
+def _element_text_attr(element: Optional[ET.Element], name: str) -> str:
+    """Атрибут элемента своей строкой или пустая строка."""
+    if element is None:
+        return ""
+    return str(element.attrib.get(name) or "").strip()
+
+
+def _point_address_and_coords(point: ET.Element) -> tuple[str, str, str]:
+    """Адрес и координаты точки из АдрПункт/ПунктПод: текст, широта, долгота."""
+    address = ""
+    latitude = ""
+    longitude = ""
+    for element in point.iter():
+        tag = _local_tag(element.tag)
+        if tag == "АдрИнф" and not address:
+            address = str(element.attrib.get("АдрТекст") or "").strip()
+        elif tag == "Коорд":
+            latitude = str(element.attrib.get("Широта") or "").strip()
+            longitude = str(element.attrib.get("Долгота") or "").strip()
+    return address, latitude, longitude
+
+
+def parse_transport_order_xml(data: bytes) -> dict[str, dict[str, str]]:
+    """Разобрать XML «ЗаказЗаявка» из Saby в строки полей заказа.
+
+    Возвращает {ключ вкладки: {ключ поля: значение}} только с непустыми
+    значениями: груз (наименование, объём, места, масса, габариты,
+    состояние), маршрут (погрузка/выгрузка, дата и координаты) и требуемый
+    транспорт (тип, кузов, грузоподъёмность, объём). Битый XML — {}.
+    """
+    try:
+        root = ET.fromstring(data)
+    except (ET.ParseError, ValueError):
+        return {}
+    sod = _first_element(root, "СодИнфГО")
+    if sod is None:
+        return {}
+
+    result: dict[str, dict[str, str]] = {}
+
+    # --- Груз ---
+    cargo: dict[str, str] = {}
+    opis = _first_element(sod, "ОпГруз")
+    if opis is not None:
+        for xml_attr, field_key in (
+            ("НаимГруз", "наименование"),
+            ("Объем", "объем"),
+            ("КолГрМест", "количество_мест"),
+            ("СостГруз", "состояние_груза"),
+        ):
+            value = _element_text_attr(opis, xml_attr)
+            if value:
+                cargo[field_key] = value
+        mass_value = _element_text_attr(_first_element(opis, "МасГруз"), "МасБрутЗнач")
+        if mass_value:
+            cargo["масса_брутто"] = mass_value
+        size_el = _first_element(opis, "РазмерГрМест")
+        if size_el is not None:
+            parts = [
+                _element_text_attr(size_el, attr)
+                for attr in ("ДлЗнач", "ШирЗнач", "ВысЗнач")
+            ]
+            parts = [part for part in parts if part]
+            if parts:
+                cargo["габариты"] = " × ".join(parts)
+    if cargo:
+        result["cargo"] = cargo
+
+    # --- Маршрут ---
+    route: dict[str, str] = {}
+    load_address = load_latitude = load_longitude = ""
+    unload_address = unload_latitude = unload_longitude = ""
+    for element in sod.iter():
+        if _local_tag(element.tag) != "АдрПункт":
+            continue
+        operation = str(element.attrib.get("Опер") or "").casefold()
+        address, latitude, longitude = _point_address_and_coords(element)
+        if not address:
+            continue
+        if "погруз" in operation and not load_address:
+            load_address, load_latitude, load_longitude = address, latitude, longitude
+        elif ("выгруз" in operation or "разгруз" in operation) and not unload_address:
+            unload_address, unload_latitude, unload_longitude = (
+                address,
+                latitude,
+                longitude,
+            )
+    if not load_address:
+        pod = _first_element(sod, "ПунктПод")
+        if pod is not None:
+            load_address, load_latitude, load_longitude = _point_address_and_coords(pod)
+    if not unload_address:
+        # Конечный пункт без отдельного элемента точки — атрибут документа.
+        unload_address = _element_text_attr(sod, "КонПунктМрш")
+    pod = _first_element(sod, "ПунктПод")
+    load_datetime = _element_text_attr(pod, "ДатВрПод")
+    load_date = ""
+    if load_datetime:
+        parsed = _parse_saby_date(load_datetime)
+        load_date = parsed.strftime("%d.%m.%Y") if parsed else load_datetime.split("T")[0].strip()
+    for field_key, value in (
+        ("точка_загрузки", load_address),
+        ("точка_выгрузки", unload_address),
+        ("дата_погрузки", load_date),
+        ("широта_загрузки", load_latitude),
+        ("долгота_загрузки", load_longitude),
+        ("широта_выгрузки", unload_latitude),
+        ("долгота_выгрузки", unload_longitude),
+    ):
+        if value:
+            route[field_key] = value
+    if route:
+        result["route"] = route
+
+    # --- Требуемый транспорт: это требование из заявки, а НЕ фактическая
+    # машина. Пишем в отдельную вкладку «Требования к транспорту», чтобы
+    # назначение своего транспорта не смешивалось с требованием. ---
+    vehicle_req: dict[str, str] = {}
+    params = _first_element(sod, "ПарТСПрвз")
+    if params is not None:
+        for xml_attr, field_key in (
+            ("Тип", "тип"),
+            ("ТипКуз", "тип_тс"),
+            ("Грузопод", "грузоподъемность"),
+            ("Вместим", "объем_кузова"),
+        ):
+            value = _element_text_attr(params, xml_attr)
+            if value:
+                vehicle_req[field_key] = value
+    if vehicle_req:
+        result["vehicle_requirements"] = vehicle_req
+
+    return result
+
+
+def _download_transport_order_xml(document_id: str) -> Optional[bytes]:
+    """Скачать XML вложения «ЗаказЗаявка» карточки документа Saby."""
+    token = get_saby_token(use_mock=False)
+    card = call_saby_method(
+        token,
+        "СБИС.ПрочитатьДокумент",
+        {"Документ": {"Идентификатор": document_id}},
+        use_mock=False,
+    )
+    attachments = card.get("Вложение") or []
+    candidates = [
+        item
+        for item in attachments
+        if isinstance(item, dict)
+        and isinstance(item.get("Файл"), dict)
+        and item["Файл"].get("Ссылка")
+    ]
+    if not candidates:
+        return None
+    attachment = next(
+        (item for item in candidates if item.get("Тип") == "ЗаказЗаявка"),
+        candidates[0],
+    )
+    url = str(attachment["Файл"].get("Ссылка") or "")
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "X-SBISAccessToken": token},
+    )
+    with urllib.request.urlopen(request, timeout=90) as response:
+        return response.read()
+
+
+def pull_transport_order_fields(session: Session, deal_id: int, saby_doc_id: str) -> int:
+    """Подтянуть груз/маршрут/транспорт из XML заявки Saby в поля заказа.
+
+    Ручные значения не перетираются (merge_external_rows). Ошибки Saby или
+    битый XML не прерывают импорт: возвращает 0. Идемпотентно — повторный
+    вызов с теми же данными ничего не меняет.
+    """
+    try:
+        data = _download_transport_order_xml(saby_doc_id)
+    except Exception:  # noqa: BLE001 — подтягивание полей не должно ронять импорт
+        return 0
+    if not data:
+        return 0
+    parsed = parse_transport_order_xml(data)
+    changed = 0
+    for tab_key, row in parsed.items():
+        changed += deal_fields.merge_external_rows(session, deal_id, tab_key, [row])
+    return changed
 
 
 def _safe_name(text: str) -> str:
