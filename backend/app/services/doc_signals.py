@@ -334,13 +334,15 @@ def detect_from_context(
     tab_key: str | None,
     neighbor_types: list[str] | None = None,
     allowed: list[str] | None = None,
+    ocr_text: str | None = None,
+    own_tab_types: list[str] | None = None,
 ) -> tuple[str | None, int, str]:
     """Слабый вывод по разделу и соседним документам той же сделки.
 
     Используется только когда нет ни текста, ни подсказки в имени файла.
     Уверенность намеренно низкая: это догадка, а не распознанный признак.
     """
-    neighbors = set(neighbor_types or [])
+    neighbors = set(neighbor_types or []) | set(own_tab_types or [])
     detected: str | None = None
     weight = 0
     reason = ""
@@ -351,7 +353,16 @@ def detect_from_context(
         else:
             detected, weight, reason = "СТС", 4, "раздел «Транспорт»"
     elif tab_key == "drivers":
-        if {"Паспорт", "СТС", "ВУ"} <= neighbors:
+        text = (ocr_text or "").casefold()
+        # Оборот ВУ почти пуст: крупно напечатан только номер (6 цифр,
+        # иногда вся строка «серия номер») без слов и заголовков.
+        stripped = re.sub(r"[^0-9a-zа-я]+", " ", text).strip()
+        tokens = [t for t in stripped.split() if t]
+        if re.fullmatch(r"\d{6}", stripped) or (
+            len(tokens) == 2 and tokens[0].isdigit() and tokens[1].isdigit()
+        ):
+            detected, weight, reason = "ВУ", 6, "оборот ВУ: только номер крупным шрифтом"
+        elif {"Паспорт", "СТС", "ВУ"} <= neighbors:
             detected, weight, reason = "ВУ", 5, "серия паспорт → СТС → ВУ"
         elif "ВУ" in neighbors:
             detected, weight, reason = "ВУ", 5, "продолжение ВУ в разделе водителей"

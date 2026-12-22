@@ -115,6 +115,8 @@ _LATIN_TO_CYRILLIC = str.maketrans(
 _PERSONAL_CODE_RE = re.compile(r"(?<!\d)(\d{6})[\s\-]?(\d{2})[\s\-]?(\d{2})(?!\d)")
 # Серия и номер документа часто разбиты пробелами: «54 03 815482».
 _DOC_NUMBER_RE = re.compile(r"(?<!\d)(\d{2})\s*(\d{2})\s*(\d{6})(?!\d)")
+# Оборот ВУ: крупно напечатан только номер (ровно 6 цифр) без серии и слов.
+_DL_BACK_NUMBER_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 
 
 def _get_client() -> OpenAI:
@@ -491,6 +493,13 @@ def _normalize_result(
                 if formatted:
                     series, number = formatted
                     combined["value"] = f"{series} {number}"
+                elif not _digits(combined["value"]):
+                    number_match = _DOC_NUMBER_RE.search(ocr_text)
+                    if number_match:
+                        combined["value"] = "{} {}".format(
+                            "".join(number_match.groups()[:2]),
+                            number_match.group(3),
+                        )
             elif doc_type and (
                 "ву" in doc_type.casefold() or "водител" in doc_type.casefold()
             ):
@@ -503,6 +512,16 @@ def _normalize_result(
                         ),
                         "confidence": 0.7,
                     }
+                else:
+                    # Оборот ВУ: в OCR только номер. Серию возьмём из лицевой
+                    # стороны при слиянии — здесь сохраняем номер как есть,
+                    # чтобы merge_document мог дополнить его серией соседа.
+                    stripped = re.sub(r"[^0-9a-zа-я]+", " ", ocr_text.casefold()).strip()
+                    if re.fullmatch(r"\d{6}", stripped):
+                        row["ву_серия_номер"] = {
+                            "value": stripped,
+                            "confidence": 0.7,
+                        }
 
     for key in list(result):
         result[key] = sanitize_rows(key, result[key])
@@ -547,6 +566,19 @@ def extract_fields(
     """
     if not ocr_text or not ocr_text.strip():
         return {}
+
+    # Оборот ВУ: модель по одному номеру строку водителя не строит.
+    # Отдаём номер напрямую — серию дополнит merge_document из лицевой стороны.
+    if doc_type == "ВУ" and tab_key in (None, "drivers"):
+        stripped = re.sub(
+            r"[^0-9a-zа-я]+", " ", ocr_text.casefold()
+        ).strip()
+        if re.fullmatch(r"\d{6}", stripped):
+            return {
+                "drivers": [
+                    {"ву_серия_номер": {"value": stripped, "confidence": 0.7}}
+                ]
+            }
 
     selected = TAB_BY_KEY.get(tab_key) if tab_key else None
     tabs = [selected] if selected else FIELD_TABS

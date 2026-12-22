@@ -456,7 +456,7 @@ function createColumns(
                     ? `Ошибок формата: ${formatProblems}`
                     : '',
                   emptyProblems > 0
-                    ? `Не заполнено ключевых полей: ${emptyProblems}`
+                    ? `Обязательные поля не заполнены: ${emptyProblems}`
                     : '',
                   'Нажмите — откроется раздел с первой проблемой.',
                 ]

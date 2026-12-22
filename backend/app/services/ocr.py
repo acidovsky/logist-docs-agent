@@ -1,6 +1,7 @@
 """Распознавание текста из документов: OCR изображений/PDF и текст Word."""
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,11 @@ def _ocr_pass(image: Image.Image, config: str | None = None) -> dict[str, Any]:
     # часто много на слабых сканах. Признаки документа имеют важный вес.
     score = signal_score(text) * 100 + mean_confidence + letter_share * 30
     score += min(len(text), 1000) / 50
+    # Полный «серия номер» на лицевой стороне важнее одной бинаризации:
+    # проход, срезавший нижнюю часть ВУ, использовать нельзя.
+    score += _dl_quality_bonus(text)
+    if _is_title_only(text):
+        score -= 50.0
     return {
         "text": text,
         "confidence": mean_confidence,
@@ -93,6 +99,27 @@ def _crop_to_content(gray: Image.Image, threshold: int = 200) -> Image.Image:
             min(height, box[3] + margin),
         )
     )
+
+
+# Полный номер ВУ (серия + номер) крупно на лицевой стороне; у паспортов
+# такой же формат у серии и номера, поэтому вес даём общий для документов.
+# Серия может читаться без пробела между парами: «5221 386478».
+_DL_FULL_NUMBER_RE = re.compile(r"(?<!\d)\d{2}(?:\s*\d{2})?[\s\-]+\d{6}(?!\d)")
+# Фраза «ВОДИТЕЛЬСКОЕ УДОСТОВЕРЕНИЕ» в бинаризации может быть единственным
+# словом на странице (остальной текст срезан) — такой проход не должен
+# выигрывать только за счёт сигнала и средней уверенности.
+_DL_TITLE_ONLY = {"водительское удостоверение"}
+
+
+def _dl_quality_bonus(text: str) -> float:
+    """Бонус проходу, в котором виден полный номер ВУ/паспорта."""
+    if _DL_FULL_NUMBER_RE.search(text):
+        return 30.0
+    return 0.0
+
+
+def _is_title_only(text: str) -> bool:
+    return text.strip().casefold() in _DL_TITLE_ONLY
 
 
 def _ocr_image(image: Image.Image) -> str:
@@ -170,7 +197,14 @@ def _ocr_image(image: Image.Image) -> str:
             continue
         if result["score"] > best["score"]:
             best, best_label = result, label
-        if best["signals"] >= 9 and best["confidence"] >= 55 and len(best["text"]) >= 120:
+        # Не останавливаемся на проходе без полного «серия номер», если
+        # текущий лучший его не содержит (например, срезана нижняя часть ВУ).
+        if (
+            best["signals"] >= 9
+            and best["confidence"] >= 55
+            and len(best["text"]) >= 120
+            and (_DL_FULL_NUMBER_RE.search(best["text"]) or _DL_FULL_NUMBER_RE.search(first["text"]) is None)
+        ):
             break
 
     logger.info(

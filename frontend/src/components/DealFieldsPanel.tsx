@@ -424,9 +424,8 @@ function fieldProblem(
   if (group.some((key) => (rowValues[key] ?? '').trim().length > 0)) return null
   return {
     kind: 'empty',
-    message: 'Не заполнено',
-    detail:
-      'Это ключевое поле раздела: запись уже частично заполнена, поэтому перед отправкой поле обязательно нужно заполнить.',
+    message: 'Обязательное поле',
+    detail: 'Обязательное поле',
   }
 }
 
@@ -1310,7 +1309,7 @@ export default function DealFieldsPanel({
                 )}
                 {emptyProblemsCount > 0 && (
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
-                    ? Не заполнено: {emptyProblemsCount}
+                    ? Обязательное поле: {emptyProblemsCount}
                   </span>
                 )}
               </div>
@@ -1527,8 +1526,10 @@ export default function DealFieldsPanel({
                               : 'text-amber-600'
                           }`}
                         >
-                          {problem.message} — подробности по значку справа
-                          или в списке ошибок.
+                          {problem.message}
+                          {problem.kind === 'format'
+                            ? ' — подробности по значку справа или в списке ошибок.'
+                            : '.'}
                         </span>
                       )}
                       {currentTab.key === 'route' &&

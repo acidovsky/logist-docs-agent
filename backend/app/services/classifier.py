@@ -110,6 +110,7 @@ def classify_document(
     tab_key: str | None = None,
     neighbor_types: list[str] | None = None,
     use_llm: bool = True,
+    own_tab_types: list[str] | None = None,
 ) -> dict[str, Any]:
     """Определить тип документа по слоям: OCR, имя, заголовок, контекст, LLM.
 
@@ -161,8 +162,14 @@ def classify_document(
         return _result(OTHER_TYPE, 0.0, "none")
 
     # 4. Контекст раздела и соседних документов, если текста почти нет.
+    # own_tab_types — типы уже загруженных документов этого раздела:
+    # при загрузке в раздел «Водители» это даёт соседа-ВУ без соседей из БД.
     context_type, context_weight, _ = detect_from_context(
-        tab_key, neighbor_types, allowed
+        tab_key,
+        neighbor_types,
+        allowed,
+        ocr_text=normalized,
+        own_tab_types=own_tab_types,
     )
     if (
         context_type

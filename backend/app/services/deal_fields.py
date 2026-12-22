@@ -972,6 +972,67 @@ def _drop_unlabeled_drivers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+_DRIVER_DL_FIELD = "ву_серия_номер"
+
+
+def _dl_digits(value: Any) -> str:
+    """Цифры значения поля ВУ без пробелов."""
+    return re.sub(r"\D", "", str(value or ""))
+
+
+_DL_FULL_NUMBER_RE = re.compile(r"(?<!\d)(\d{2})\s*(\d{2})?[\s\-]+(\d{6})(?!\d)")
+
+
+def _find_dl_series_in_documents(session: Session, deal_id: int, number: str) -> str:
+    """Найти серию по полному номеру ВУ в OCR уже загруженных документов сделки."""
+    docs = session.exec(
+        select(Document).where(
+            Document.deal_id == deal_id,
+            Document.doc_type == "ВУ",
+        )
+    ).all()
+    for doc in docs:
+        for match in _DL_FULL_NUMBER_RE.finditer(doc.ocr_text or ""):
+            if match.group(3) == number:
+                return f"{match.group(1)}{match.group(2) or ''}"
+    return ""
+
+
+def _complete_dl_from_front(
+    session: Session,
+    deal_id: int,
+    payload: dict[str, Any],
+    incoming_row: dict[str, Any],
+) -> None:
+    """Дополнить номер с оборота ВУ серией из лицевой стороны того же удостоверения.
+
+    На обороте крупно печатается только номер (6 цифр). Серию берём сначала
+    из уже сохранённой записи водителя с таким же полным номером, иначе —
+    из OCR лицевой стороны документа ВУ этой же сделки.
+    """
+    entry = incoming_row.get(_DRIVER_DL_FIELD)
+    if not isinstance(entry, dict):
+        return
+    value = str(entry.get("value") or "").strip()
+    digits = _dl_digits(value)
+    if len(digits) != 6:
+        return
+    for row in payload.get("tabs", {}).get("drivers", []):
+        if not isinstance(row, dict) or row.get("placeholder"):
+            continue
+        existing = (row.get("values") or {}).get(_DRIVER_DL_FIELD)
+        if not isinstance(existing, dict):
+            continue
+        existing_digits = _dl_digits(existing.get("value"))
+        if len(existing_digits) == 10 and existing_digits[4:] == digits:
+            series = f"{existing_digits[:2]} {existing_digits[2:4]}"
+            entry["value"] = f"{series} {digits}"
+            return
+    series_digits = _find_dl_series_in_documents(session, deal_id, digits)
+    if series_digits:
+        entry["value"] = f"{series_digits[:2]} {series_digits[2:]} {digits}"
+
+
 def merge_document(
     session: Session,
     deal_id: int,
@@ -1019,6 +1080,50 @@ def merge_document(
                 }
             if not cleaned:
                 continue
+
+            if extracted_tab_key == "drivers" and document.doc_type == "ВУ":
+                _complete_dl_from_front(session, deal_id, payload, cleaned)
+
+            # Оборот ВУ без ФИО: если серия дополнилась из лицевой стороны,
+            # номер относится к уже существующей записи этого водителя —
+            # не создаём отдельную безымянную строку (её потом уберёт
+            # _drop_unlabeled_drivers вместе с номером).
+            if extracted_tab_key == "drivers" and _DRIVER_DL_FIELD in cleaned:
+                merged_digits = _dl_digits(
+                    cleaned[_DRIVER_DL_FIELD].get("value")
+                )
+                if len(merged_digits) == 10:
+                    dl_target = None
+                    for row in rows:
+                        if row.get("placeholder"):
+                            continue
+                        current = (
+                            (row.get("values") or {})
+                            .get(_DRIVER_DL_FIELD, {})
+                            .get("value")
+                        )
+                        if (
+                            isinstance(current, str)
+                            and _dl_digits(current) == merged_digits
+                        ):
+                            dl_target = row
+                            break
+                    if dl_target is not None:
+                        target = dl_target
+                        doc_key = _document_set_key(document.filename or "")
+                        if doc_key:
+                            target.setdefault("doc_sets", [])
+                            if doc_key not in target["doc_sets"]:
+                                target["doc_sets"].append(doc_key)
+                        for key, entry in cleaned.items():
+                            existing = target["values"].get(key)
+                            if isinstance(existing, dict) and (
+                                existing.get("source") == "manual"
+                                or existing.get("value")
+                            ):
+                                continue
+                            target["values"][key] = entry
+                        continue
 
             identity_value = cleaned.get(identity_field, {}).get("value")
             incoming_label = _row_label(extracted_tab_key, cleaned)

@@ -169,11 +169,30 @@ def upload_documents(
         except Exception:
             logger.exception("Не удалось распознать файл %s", unique_name)
 
+        # Типы уже имеющихся документов раздела — контекст для пустых
+        # сторон документов (например, оборот ВУ с одним номером).
+        own_tab_types: list[str] = []
+        if explicit_tab:
+            own_tab_types = [
+                d.doc_type
+                for d in session.exec(
+                    select(Document).where(
+                        Document.deal_id == deal.id,
+                        Document.tab_key == explicit_tab,
+                    )
+                ).all()
+                if d.doc_type
+            ]
+        own_tab_types += [
+            d.doc_type for d in created if d.tab_key == explicit_tab and d.doc_type
+        ]
+
         result = classifier.classify_document(
             ocr_text,
             DOCUMENT_TYPES,
             filename=original_name,
             tab_key=explicit_tab,
+            own_tab_types=own_tab_types or None,
         )
         # Без явной вкладки раздел определяет тип документа.
         document_tab = (
