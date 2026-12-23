@@ -27,26 +27,22 @@ import {
   type DocumentItem,
 } from '../api/types'
 import {
-  addFieldRow,
   deleteDeal,
   deleteDocument,
   deleteFieldRow,
   downloadChecklistCsv,
   getChecklist,
   getDeal,
-  getDealFields,
   getDocumentTypes,
   getDocuments,
   getFleetVehicles,
   pickFleetVehicle,
   updateDeal,
-  updateDealField,
   updateDocumentTab,
   updateDocumentType,
   uploadDocuments,
   type FleetVehicle,
 } from '../api/deals'
-import { fromDateInputValue, toDateInputValue } from '../api/dates'
 
 // Иконка вида перевозки для кнопок выбора сценария.
 function CarrierIcon({ kind }: { kind: 'own' | 'hired' | 'mixed' }) {
@@ -417,45 +413,8 @@ export default function DealDetail() {
     onError: (error: unknown) => setStatusError(getErrorMessage(error)),
   })
 
-  // Даты загрузки/выгрузки живут в разделе «Маршрут» полей заказа, но
-  // выбираются прямо в шапке карточки — как и дата заказа.
-  const fieldsQuery = useQuery({
-    queryKey: ['deal-fields', id],
-    queryFn: () => getDealFields(id),
-    enabled: Number.isFinite(id),
-  })
-  const routeRow = fieldsQuery.data?.tabs
-    .find((tab) => tab.key === 'route')
-    ?.rows[0]
-  const routeFieldValue = (key: string): string =>
-    routeRow?.values.find((field) => field.key === key)?.value ?? ''
-
-  const routeDateMutation = useMutation({
-    mutationFn: async (input: {
-      fieldKey: 'дата_погрузки' | 'дата_выгрузки'
-      value: string | null
-    }) => {
-      let rowId = routeRow?.id
-      if (!rowId) {
-        const created = await addFieldRow(id, 'route')
-        rowId = created.tabs.find((tab) => tab.key === 'route')?.rows[0]?.id
-        if (!rowId) throw new Error('Не удалось создать раздел «Маршрут»')
-        queryClient.setQueryData(['deal-fields', id], created)
-      }
-      return updateDealField(id, {
-        tab: 'route',
-        row_id: rowId,
-        field_key: input.fieldKey,
-        value: input.value,
-      })
-    },
-    onSuccess: (data) => {
-      setStatusError('')
-      queryClient.setQueryData(['deal-fields', id], data)
-      queryClient.invalidateQueries({ queryKey: ['deal', id] })
-    },
-    onError: (error: unknown) => setStatusError(getErrorMessage(error)),
-  })
+  // Даты загрузки/выгрузки живут только в разделе «Маршрут» полей заказа
+  // (редактируются там в DealFieldsPanel), в шапке карточки их больше нет.
 
   // Синхронизация ПЭ/ЭР из Saby по контрагентам сделки.
   const syncExpeditorMutation = useMutation({
@@ -464,7 +423,7 @@ export default function DealDetail() {
       setSyncKind(data.created > 0 ? 'ok' : data.found > 0 ? 'info' : 'empty')
       setSyncMessage(
         data.created > 0
-          ? `Из Saby синхронизировано документов: ${data.created}`
+          ? `Из Saby обновлено документов: ${data.created}`
           : data.found > 0
             ? 'В Saby найдены документы, но новых среди них нет (уже в заказе)'
             : 'В Saby экспедиторских документов по контрагентам этого заказа не найдено',
@@ -876,35 +835,6 @@ export default function DealDetail() {
               className="rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
             />
           </label>
-          {(
-            [
-              { key: 'дата_погрузки', label: 'Дата загрузки' },
-              { key: 'дата_выгрузки', label: 'Дата выгрузки' },
-            ] as const
-          ).map((dateField) => (
-            <label
-              key={dateField.key}
-              className="flex flex-col gap-1 text-xs text-slate-600"
-            >
-              {dateField.label}
-              <input
-                type="date"
-                value={toDateInputValue(routeFieldValue(dateField.key))}
-                disabled={!canEdit || routeDateMutation.isPending}
-                onChange={(event) =>
-                  routeDateMutation.mutate({
-                    fieldKey: dateField.key,
-                    value: fromDateInputValue(event.target.value) || null,
-                  })
-                }
-                className="rounded border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
-              />
-            </label>
-          ))}
-          {routeDateMutation.isPending && (
-            <span className="self-end pb-1 text-xs text-slate-500">Сохраняем…</span>
-          )}
-
         </div>
 
         <details
@@ -1089,7 +1019,7 @@ export default function DealDetail() {
                         <AnimatedDots />
                       </>
                     ) : (
-                      'Получить из Saby'
+                      'Обновить'
                     )}
                   </button>
                   {syncMessage && (

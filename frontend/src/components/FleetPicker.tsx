@@ -1,8 +1,19 @@
+import { useState } from 'react'
 import type { FleetVehicle } from '../api/deals'
 
 // Ключ машины для сравнения «выбрана/добавляется»: госномер, иначе VIN.
 export function fleetVehicleKey(vehicle: FleetVehicle): string {
   return (vehicle.plate || vehicle.vin || vehicle.label || '').trim()
+}
+
+// Неподходящие и неполные карточки не показываем в основном списке —
+// они складываются в блок ниже. Выбранная/уже добавленная машина остаётся
+// на месте, чтобы её можно было убрать крестиком.
+function isUnsuitable(vehicle: FleetVehicle, selectedKey: string | null): boolean {
+  const key = fleetVehicleKey(vehicle)
+  if (key === selectedKey || vehicle.in_deal) return false
+  if (vehicle.requirement_warning) return true
+  return !(vehicle.plate || vehicle.vin || vehicle.brand)
 }
 
 interface FleetPickerProps {
@@ -32,6 +43,7 @@ export default function FleetPicker({
   disabled = false,
   onRemove,
 }: FleetPickerProps) {
+  const [showHidden, setShowHidden] = useState(false)
   if (loading) {
     return <p className="text-sm text-slate-500">Загружаем свой транспорт…</p>
   }
@@ -43,9 +55,24 @@ export default function FleetPicker({
       </p>
     )
   }
+  const hidden = vehicles.filter((v) => isUnsuitable(v, selectedKey))
+  const shown = showHidden ? vehicles : vehicles.filter((v) => !isUnsuitable(v, selectedKey))
+
   return (
-    <div className="flex flex-wrap gap-2">
-      {vehicles.map((vehicle) => {
+    <div>
+      {hidden.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowHidden((v) => !v)}
+          className="mb-2 text-sm text-slate-500 underline"
+          aria-expanded={showHidden}
+        >
+          Скрыто неподходящих/неполных: {hidden.length} —{' '}
+          {showHidden ? 'свернуть' : 'показать'}
+        </button>
+      )}
+      <div className="flex flex-wrap gap-2">
+      {shown.map((vehicle) => {
         const key = fleetVehicleKey(vehicle)
         const selected = selectedKey != null && selectedKey === key
         const pending = pendingKey != null && pendingKey === key
@@ -133,6 +160,7 @@ export default function FleetPicker({
           </div>
         )
       })}
+      </div>
     </div>
   )
 }
