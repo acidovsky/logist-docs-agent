@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from sqlmodel import Session, select
 
+from ..field_schema import SYSTEM_FIELD
 from ..models import (
     Deal,
     DealFields,
@@ -64,6 +65,10 @@ def _row_values(row: dict[str, Any]) -> dict[str, str]:
     if not isinstance(values, dict):
         return result
     for key, entry in values.items():
+        if str(key) == SYSTEM_FIELD:
+            # Служебный id строки не считается заполненным значением:
+            # строка-заглушка (только id_трн) не должна перекрывать данные.
+            continue
         if isinstance(entry, dict):
             value = entry.get("value")
         else:
@@ -452,6 +457,110 @@ def etrn_precheck_warnings(
     return collect(session, document)
 
 
+def refresh_etrn_precheck(session: Session, deal_id: int) -> None:
+    """Пересчитать проверки ЭТрН по актуальным полям заказа.
+
+    Вызывается после правки полей и при чтении списка ошибок: устаревшие
+    предупреждения (поле уже заполнили) закрываются, недостающие — заводятся
+    заново. Также освежает снимок данных ЭТрН, чтобы отметки «Не заполнено»
+    в документе не висели со старых значений.
+    """
+    documents = list(
+        session.exec(
+            select(TransportDocument).where(
+                TransportDocument.deal_id == deal_id,
+                TransportDocument.doc_type == "ETRN",
+            )
+        ).all()
+    )
+    changed = False
+
+    # Свежий снимок полей заказа в payload ЭТрН (старые снимки могут быть пустыми).
+    snapshot = build_payload(session, deal_id)
+    route_rows = _tab_rows(session, deal_id, "route")
+    for document in documents:
+        payload = dict(document.payload or {})
+        before = copy.deepcopy(payload)
+        for key in (
+            "carrier_name",
+            "carrier_phone",
+            "carrier_driver_row_id",
+            "cargo",
+            "load_point",
+            "load_date",
+            "unload_date",
+            "vehicle",
+            "cost",
+            "counterparties",
+        ):
+            payload[key] = copy.deepcopy(snapshot.get(key))
+        if document.route_point_id is not None:
+            point = session.get(RoutePoint, document.route_point_id)
+            payload["unload_point"] = (point.address or "").strip() if point else ""
+        elif len(documents) == 1:
+            payload["unload_point"] = next(
+                (
+                    str(row.get("точка_выгрузки") or "").strip()
+                    for row in route_rows
+                    if str(row.get("точка_выгрузки") or "").strip()
+                ),
+                "",
+            )
+        if payload != before:
+            document.payload = payload
+            session.add(document)
+            changed = True
+
+    desired: dict[tuple[Optional[int], str], dict[str, str]] = {}
+    for document in documents:
+        for warning in etrn_precheck_warnings(session, document):
+            desired[(document.id, warning["field_key"])] = warning
+
+    existing = list(
+        session.exec(
+            select(SyncError).where(
+                SyncError.deal_id == deal_id,
+                SyncError.doc_type == "ETRN",
+                SyncError.resolved_at.is_(None),
+                SyncError.field_key.in_(PRECHECK_FIELD_KEYS),
+            )
+        ).all()
+    )
+    kept: set[tuple[Optional[int], str]] = set()
+    for issue in existing:
+        key = (issue.transport_document_id, issue.field_key)
+        want = desired.get(key)
+        if (
+            issue.kind == "warning"
+            and want is not None
+            and issue.message == want["message"]
+            and key not in kept
+        ):
+            kept.add(key)
+            continue
+        issue.resolved_at = utcnow()
+        session.add(issue)
+        changed = True
+
+    for key, warning in desired.items():
+        if key in kept:
+            continue
+        session.add(
+            SyncError(
+                deal_id=deal_id,
+                transport_document_id=key[0],
+                doc_type="ETRN",
+                field_key=warning["field_key"],
+                kind="warning",
+                message=warning["message"],
+            )
+        )
+        changed = True
+
+    if changed:
+        session.commit()
+
+
 def send_to_saby(
     session: Session,
     document: TransportDocument,
@@ -466,31 +575,10 @@ def send_to_saby(
     label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
     warnings: list[dict[str, str]] = []
     if document.doc_type == "ETRN":
+        # Актуализируем проверки и свежий снимок полей перед отправкой
+        # (устаревшие предупреждения закрываются).
+        refresh_etrn_precheck(session, document.deal_id)
         warnings = etrn_precheck_warnings(session, document)
-        # Прошлые проверки этих полей могли быть старыми блокирующими
-        # ошибками — закрываем их и записываем свежие предупреждения.
-        for issue in session.exec(
-            select(SyncError).where(
-                SyncError.transport_document_id == document.id,
-                SyncError.resolved_at.is_(None),
-                SyncError.field_key.in_(PRECHECK_FIELD_KEYS),
-            )
-        ).all():
-            issue.resolved_at = utcnow()
-            session.add(issue)
-        for warning in warnings:
-            session.add(
-                SyncError(
-                    deal_id=document.deal_id,
-                    transport_document_id=document.id,
-                    doc_type=document.doc_type,
-                    field_key=warning["field_key"],
-                    kind="warning",
-                    message=warning["message"],
-                )
-            )
-        if warnings or session.dirty:
-            session.commit()
 
     # Реальная отправка в Saby (этап 4): создать документ в Saby; для ЭТрН —
     # попытаться отправить черновик. Подписанная отправка требует УКЭП,

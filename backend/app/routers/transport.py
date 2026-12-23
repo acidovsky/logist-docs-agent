@@ -497,6 +497,9 @@ def list_sync_errors(
 ) -> list[SyncError]:
     """Неразрешённые ошибки синхронизации сделки с Saby."""
     _deal(deal_id, current_user, session)
+    # Проверки ЭТрН пересчитываются по актуальным полям при каждом чтении,
+    # чтобы старые предупреждения не висели после заполнения полей.
+    transport.refresh_etrn_precheck(session, deal_id)
     return list(
         session.exec(
             select(SyncError)

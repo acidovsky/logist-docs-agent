@@ -641,6 +641,9 @@ export default function DealFieldsPanel({
   function applyFields(data: Awaited<ReturnType<typeof getDealFields>>): void {
     queryClient.setQueryData(['deal-fields', dealId], data)
     setError('')
+    // Поля изменились — сразу перечитываем проверки/ошибки ЭТрН,
+    // чтобы старые вопросы не висели после заполнения поля.
+    queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
   }
 
   const patchMutation = useMutation({
@@ -666,6 +669,7 @@ export default function DealFieldsPanel({
       setError('')
       // Новые документы могут заполнить поля выбранного раздела.
       queryClient.invalidateQueries({ queryKey: ['deal-fields', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
       onRefresh?.()
     },
     onError: (mutationError: unknown) => setError(getErrorMessage(mutationError)),

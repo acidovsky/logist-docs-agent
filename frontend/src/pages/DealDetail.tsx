@@ -276,6 +276,8 @@ export default function DealDetail() {
     queryClient.invalidateQueries({ queryKey: ['checklist', id] })
     queryClient.invalidateQueries({ queryKey: ['deal', id] })
     queryClient.invalidateQueries({ queryKey: ['deals'] })
+    // Документы могли изменить поля — пересчитываем проверки/вопросы ЭТрН.
+    queryClient.invalidateQueries({ queryKey: ['sync-errors', id] })
   }
 
   // Общая зона загрузки карточки: файлы сами распределяются по разделам.

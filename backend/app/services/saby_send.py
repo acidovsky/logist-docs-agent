@@ -149,11 +149,26 @@ def etrn_precheck_warnings(
     snapshot = transport.build_payload(session, document.deal_id)
     stored = document.payload or {}
     route_rows = transport._tab_rows(session, document.deal_id, "route")
-    unload_point = (
-        stored.get("unload_point")
-        or (route_rows[0].get("точка_выгрузки", "") if route_rows else "")
-        or ""
-    )
+    route_addresses = [
+        str(row.get("точка_выгрузки") or "").strip()
+        for row in route_rows
+        if str(row.get("точка_выгрузки") or "").strip()
+    ]
+    if document.route_point_id is not None:
+        from ..models import RoutePoint
+
+        point = session.get(RoutePoint, document.route_point_id)
+        unload_point = (point.address or "").strip() if point else ""
+    else:
+        stored_point = str(stored.get("unload_point") or "").strip()
+        if stored_point and stored_point in route_addresses:
+            unload_point = stored_point
+        elif len(route_addresses) <= 1:
+            # Одно поле «Точка выгрузки» в маршруте: берём актуальное значение
+            # (если поле очистили — пусто, а не старый снимок документа).
+            unload_point = route_addresses[0] if route_addresses else ""
+        else:
+            unload_point = stored_point or route_addresses[0]
     checks = [
         (
             "наименование",

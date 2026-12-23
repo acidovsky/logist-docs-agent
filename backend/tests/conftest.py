@@ -91,6 +91,13 @@ def client(fresh_db):
 
 
 @pytest.fixture()
+def db_session(fresh_db):
+    """Сессия тестовой БД для прямой подготовки данных в тесте."""
+    with Session(engine) as session:
+        yield session
+
+
+@pytest.fixture()
 def admin_headers() -> dict[str, str]:
     return auth_headers(ADMIN_EMAIL)
 

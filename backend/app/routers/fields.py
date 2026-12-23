@@ -12,7 +12,7 @@ from ..schemas import (
     FieldValuePatch,
 )
 from ..field_schema import SYSTEM_FIELD, TAB_BY_KEY
-from ..services import activity, deal_access, deal_fields
+from ..services import activity, deal_access, deal_fields, transport
 
 router = APIRouter(prefix="/api/deals/{deal_id}/fields", tags=["fields"])
 
@@ -154,6 +154,8 @@ def patch_value(
             },
         )
         session.commit()
+    # Закончили редактирование поля — сразу пересчитываем проверки ЭТрН.
+    transport.refresh_etrn_precheck(session, deal_id)
     return _response(deal_id, session)
 
 
@@ -178,6 +180,7 @@ def create_row(
         payload={"tab": payload.tab},
     )
     session.commit()
+    transport.refresh_etrn_precheck(session, deal_id)
     return _response(deal_id, session)
 
 
@@ -205,4 +208,5 @@ def delete_row(
         payload={"tab": tab},
     )
     session.commit()
+    transport.refresh_etrn_precheck(session, deal_id)
     return _response(deal_id, session)
