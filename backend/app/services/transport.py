@@ -408,45 +408,89 @@ def generate_etrn(
     )
 
 
+class SabySendFailure(ValueError):
+    """Saby вернул ошибку при отправке документа.
+
+    Несёт структурированные детали для UI (общий статус «Ошибка Saby»,
+    текст ошибки Saby, документ/поле и отдельно предупреждения нашей
+    проверки, которые отправку не блокировали).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        saby_message: str = "",
+        field_key: str = "saby_send",
+        field_label: str = "Отправка документа в Saby",
+        warnings: Optional[list[dict[str, str]]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.saby_message = saby_message or message
+        self.field_key = field_key
+        self.field_label = field_label
+        self.warnings = warnings or []
+
+
+PRECHECK_FIELD_KEYS = (
+    "наименование",
+    "точка_загрузки",
+    "точка_выгрузки",
+    "контрагент_инн",
+)
+
+
+def etrn_precheck_warnings(
+    session: Session, document: TransportDocument
+) -> list[dict[str, str]]:
+    """Наши проверки перед отправкой ЭТрН в Saby — только предупреждения."""
+    if document.doc_type != "ETRN":
+        return []
+    from .saby_send import etrn_precheck_warnings as collect
+
+    return collect(session, document)
+
+
 def send_to_saby(
     session: Session,
     document: TransportDocument,
     author_user_id: Optional[int] = None,
 ) -> TransportDocument:
-    """Отправить документ в Saby (для ЭТрН — с проверкой ключевых полей)."""
+    """Отправить документ в Saby.
+
+    Для ЭТрН наши проверки полей не блокируют отправку: они возвращаются
+    и сохраняются как предупреждения. Запрос в Saby уходит всегда, а ошибка
+    Saby поднимается отдельно (SabySendFailure) со своими деталями.
+    """
     label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+    warnings: list[dict[str, str]] = []
     if document.doc_type == "ETRN":
-        snapshot = build_payload(session, document.deal_id)
-        stored = document.payload or {}
-        route_rows = _tab_rows(session, document.deal_id, "route")
-        unload_point = (
-            stored.get("unload_point")
-            or (route_rows[0].get("точка_выгрузки", "") if route_rows else "")
-            or ""
-        )
-        checks = [
-            (
-                "наименование",
-                (snapshot.get("cargo") or {}).get("наименование", ""),
-                "Не заполнено наименование груза",
-            ),
-            ("точка_загрузки", snapshot.get("load_point", ""), "Не заполнена точка загрузки"),
-            ("точка_выгрузки", unload_point, "Не заполнена точка выгрузки"),
-        ]
-        missing = [(key, msg) for key, value, msg in checks if not str(value).strip()]
-        if missing:
-            for field_key, message in missing:
-                session.add(
-                    SyncError(
-                        deal_id=document.deal_id,
-                        transport_document_id=document.id,
-                        doc_type=document.doc_type,
-                        field_key=field_key,
-                        message=message,
-                    )
+        warnings = etrn_precheck_warnings(session, document)
+        # Прошлые проверки этих полей могли быть старыми блокирующими
+        # ошибками — закрываем их и записываем свежие предупреждения.
+        for issue in session.exec(
+            select(SyncError).where(
+                SyncError.transport_document_id == document.id,
+                SyncError.resolved_at.is_(None),
+                SyncError.field_key.in_(PRECHECK_FIELD_KEYS),
+            )
+        ).all():
+            issue.resolved_at = utcnow()
+            session.add(issue)
+        for warning in warnings:
+            session.add(
+                SyncError(
+                    deal_id=document.deal_id,
+                    transport_document_id=document.id,
+                    doc_type=document.doc_type,
+                    field_key=warning["field_key"],
+                    kind="warning",
+                    message=warning["message"],
                 )
+            )
+        if warnings or session.dirty:
             session.commit()
-            raise ValueError("; ".join(msg for _, msg in missing))
 
     # Реальная отправка в Saby (этап 4): создать документ в Saby; для ЭТрН —
     # попытаться отправить черновик. Подписанная отправка требует УКЭП,
@@ -456,18 +500,63 @@ def send_to_saby(
     try:
         send_result = send_document_to_saby(session, document)
     except SabySendError as exc:
+        saby_text = str(exc) or "Saby вернул ошибку"
+        if document.doc_type == "ETRN":
+            message = f"Не удалось отправить документ в Saby: {saby_text}"
+            session.add(
+                SyncError(
+                    deal_id=document.deal_id,
+                    transport_document_id=document.id,
+                    doc_type=document.doc_type,
+                    field_key="saby_send",
+                    kind="error",
+                    message=message,
+                )
+            )
+            session.commit()
+            raise SabySendFailure(
+                message,
+                saby_message=saby_text,
+                field_key="saby_send",
+                field_label="Отправка документа в Saby",
+                warnings=warnings,
+            ) from exc
         session.add(
             SyncError(
                 deal_id=document.deal_id,
                 transport_document_id=document.id,
                 doc_type=document.doc_type,
                 field_key="saby_send",
-                message=str(exc),
+                message=saby_text,
             )
         )
         session.commit()
-        raise ValueError(str(exc)) from exc
+        raise ValueError(saby_text) from exc
     if not send_result["sent"]:
+        if document.doc_type == "ETRN" and send_result.get("draft_send_failed"):
+            saby_text = str(send_result.get("saby_error") or send_result["message"])
+            message = (
+                "Черновик создан в Saby, но Saby вернул ошибку при его отправке: "
+                f"{saby_text}"
+            )
+            session.add(
+                SyncError(
+                    deal_id=document.deal_id,
+                    transport_document_id=document.id,
+                    doc_type=document.doc_type,
+                    field_key="saby_send",
+                    kind="error",
+                    message=message,
+                )
+            )
+            session.commit()
+            raise SabySendFailure(
+                message,
+                saby_message=saby_text,
+                field_key="saby_send",
+                field_label="Отправка черновика ЭТрН",
+                warnings=warnings,
+            )
         # Черновик создан и ждёт подписи — предупреждение; а вот упавшая
         # отправка черновика (HTTP 500 и т.п.) — уже ошибка.
         session.add(
@@ -483,22 +572,35 @@ def send_to_saby(
         session.commit()
         raise ValueError(str(send_result["message"]))
 
-    # Успешная отправка закрывает прошлые ошибки этого документа.
+    # Успешная отправка закрывает прошлые ошибки этого документа, но
+    # оставляет предупреждения нашей проверки (поля всё ещё не заполнены).
     for sync_error in session.exec(
         select(SyncError).where(
             SyncError.transport_document_id == document.id,
             SyncError.resolved_at.is_(None),
         )
     ).all():
+        if (
+            sync_error.kind == "warning"
+            and sync_error.field_key in PRECHECK_FIELD_KEYS
+        ):
+            continue
         sync_error.resolved_at = utcnow()
         session.add(sync_error)
 
+    payload = dict(document.payload or {})
     if document.status != "corrected":
         document.status = "sent_to_saby"
     else:
-        payload = dict(document.payload or {})
         payload["sent_to_saby"] = True
-        document.payload = payload
+    payload["saby_last_send"] = {
+        "ok": True,
+        "message": str(send_result.get("message") or "Документ отправлен в Saby."),
+        "saby_id": document.saby_doc_id or "",
+        "link": str((send_result.get("link") or "")),
+        "at": utcnow().isoformat(),
+    }
+    document.payload = payload
     session.add(document)
     session.flush()
     record_event(
@@ -506,6 +608,7 @@ def send_to_saby(
         document.deal_id,
         event_type="sent_to_saby",
         title=f"{label} отправлен в Saby",
+        description=str(send_result.get("message") or ""),
         transport_document_id=document.id,
         author_user_id=author_user_id,
     )

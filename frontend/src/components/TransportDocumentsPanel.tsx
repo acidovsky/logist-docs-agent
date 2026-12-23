@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getErrorMessage } from '../api/client'
+import { getErrorDetail, getErrorMessage } from '../api/client'
 import {
   correctTransportDocument,
   createRoutePoint,
@@ -12,6 +12,7 @@ import {
   getTimelineEvents,
   getTransportDocuments,
   getTransportQr,
+  parseSabySendError,
   sendTransportToSaby,
   syncDocumentsFromSaby,
   getSyncErrors,
@@ -19,6 +20,8 @@ import {
   resolveSyncConflict,
   TRANSPORT_DOC_LABELS,
   TRANSPORT_STATUS_LABELS,
+  type SabySendErrorInfo,
+  type SendWarningItem,
   type SyncErrorItem,
   type TransportDocumentItem,
 } from '../api/transport'
@@ -87,7 +90,8 @@ const SYNC_FIELD_PATH: Record<string, string> = {
   стоимость_сумма_без_ндс: 'cost',
 }
 
-// Поля, без которых ЭТрН нельзя отправлять: подсвечиваем жёлтым.
+// Поля, которые подсвечиваем предупреждением у ЭТрН: отправку в Saby
+// они не блокируют — запрос всё равно уходит в Saby.
 const ETRN_REQUIRED_PATHS = [
   'carrier_name',
   'cargo.наименование',
@@ -139,7 +143,7 @@ function buildDocumentMarks(
         (value === null || value === undefined || String(value).trim() === '') &&
         !marks[path]
       ) {
-        marks[path] = { kind: 'empty', message: 'Не заполнено' }
+        marks[path] = { kind: 'warning', message: 'Не заполнено' }
       }
     }
   }
@@ -164,6 +168,12 @@ export default function TransportDocumentsPanel({
     'all' | 'user' | 'docs'
   >('all')
   const [syncFeedback, setSyncFeedback] = useState('')
+  // Результат отправки в Saby: предупреждения нашей проверки и ошибка Saby
+  // показываются раздельно (отправка с предупреждениями всё равно уходит).
+  const [sendResult, setSendResult] = useState<{
+    warnings: SendWarningItem[]
+    sabyError: SabySendErrorInfo | null
+  } | null>(null)
   const [copiedDocId, setCopiedDocId] = useState<number | null>(null)
   // Летающий ярлычок синхронизации слева (как «Вопросы перед отправкой»):
   // свёрнут — значок с числом, раскрыт — единый блок со списком.
@@ -276,7 +286,7 @@ export default function TransportDocumentsPanel({
         .join(', ')
       setSyncFeedback(
         data.created > 0
-          ? `${labels}: синхронизировано документов — ${data.created}`
+          ? `${labels}: обновлено из Saby документов — ${data.created}`
           : data.found > 0
             ? `${labels}: документы найдены, но новых среди них нет (уже в заказе)`
             : `${labels}: документы по контрагентам этого заказа не найдены`,
@@ -300,12 +310,42 @@ export default function TransportDocumentsPanel({
 
   const sendMutation = useMutation({
     mutationFn: sendTransportToSaby,
-    onSuccess: () => {
+    onMutate: () => {
       setError('')
+      setSendResult(null)
+      setSyncFeedback('')
+    },
+    onSuccess: (data) => {
+      setError('')
+      const warnings = data.send_warnings ?? []
+      const sabyMessage = (data.send_message || '').trim()
+      setSendResult(
+        warnings.length > 0 ? { warnings, sabyError: null } : null,
+      )
+      setSyncFeedback(
+        sabyMessage
+          ? `Saby: ${sabyMessage}`
+          : 'Запрос в Saby отправлен (ответ Saby без текста).',
+      )
       refresh()
+      queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
     onError: (err: unknown) => {
-      setError(getErrorMessage(err))
+      const parsed = parseSabySendError(getErrorDetail(err))
+      if (parsed) {
+        // Ошибка Saby показывается отдельным блоком «Ошибка Saby»
+        // вместе с предупреждениями нашей проверки.
+        setError('')
+        setSendResult({
+          warnings: parsed.warnings,
+          sabyError: parsed,
+        })
+        setSyncFeedback('')
+        refresh()
+      } else {
+        setSendResult(null)
+        setError(getErrorMessage(err))
+      }
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
   })
@@ -404,6 +444,31 @@ export default function TransportDocumentsPanel({
     return typeof value === 'string' ? value : ''
   }
 
+  const sendSabyError = sendResult?.sabyError ?? null
+  const sendErrorDoc =
+    sendSabyError?.documentId != null
+      ? documents.find((doc) => doc.id === sendSabyError.documentId)
+      : undefined
+  const sendErrorDocInfo = sendSabyError
+    ? sendErrorDoc
+      ? `${TRANSPORT_DOC_LABELS[sendErrorDoc.doc_type] ?? sendErrorDoc.doc_type} №${
+          sendErrorDoc.number || '—'
+        } (ID ${sendErrorDoc.id})`
+      : [
+          sendSabyError.docType
+            ? TRANSPORT_DOC_LABELS[sendSabyError.docType] ?? sendSabyError.docType
+            : '',
+          sendSabyError.documentId != null
+            ? `ID ${sendSabyError.documentId}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+    : ''
+  const sendErrorFieldInfo = sendSabyError
+    ? sendSabyError.fieldLabel || sendSabyError.fieldKey
+    : ''
+
   // Одна строка синхронизации: ошибка — красная, предупреждение — янтарное.
   function renderSyncItem(syncError: SyncErrorItem) {
     const isWarning = syncError.kind === 'warning'
@@ -430,13 +495,17 @@ export default function TransportDocumentsPanel({
     return (
       <li
         key={syncError.id}
-        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border-l-4 bg-slate-50 px-3 py-2 text-sm ${
-          isWarning ? 'border-amber-500' : 'border-red-500'
+        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${
+          isWarning ? 'text-amber-800' : 'text-red-800'
         }`}
       >
         <button
           type="button"
           onClick={() => {
+            if (tab && onOpenTab) {
+              onOpenTab(tab)
+              return
+            }
             if (linkedDoc) {
               openDocument(linkedDoc)
               return
@@ -445,43 +514,25 @@ export default function TransportDocumentsPanel({
               .getElementById('transport-documents-panel')
               ?.scrollIntoView({ block: 'start' })
           }}
-          title="Перейти к документу"
-          className="min-w-0 flex-1 text-left text-slate-800"
+          title={
+            draftLink
+              ? `Подробности: ${draftLink}`
+              : humanSyncText(syncError.message)
+          }
+          className="min-w-0 flex-1 text-left"
         >
-          <span
-            aria-hidden="true"
-            className="mr-1 align-[-2px] text-base leading-none"
-          >
-            {isWarning ? '⚠' : '⛔'}
+          <span className="block break-words text-xs font-semibold">
+            {TRANSPORT_DOC_LABELS[syncError.doc_type] ?? syncError.doc_type} ·{' '}
+            {syncError.field_key}
           </span>
-          <strong className={isWarning ? 'text-amber-700' : 'text-red-700'}>
-            {TRANSPORT_DOC_LABELS[syncError.doc_type] ?? syncError.doc_type}
-          </strong>{' '}
-          — <TechnicalText text={humanSyncText(syncError.message)} />
+          <span className="block break-words text-[11px] opacity-80">
+            {humanSyncText(syncError.message)}
+          </span>
         </button>
-        {isWarning && draftLink && (
-          <a
-            href={draftLink}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex min-h-9 items-center rounded-full bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-amber-600"
-          >
-            Открыть черновик ↗
-          </a>
-        )}
-        {tab && onOpenTab && (
-          <button
-            type="button"
-            onClick={() => onOpenTab(tab)}
-            className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
-          >
-            К полю →
-          </button>
-        )}
         {syncError.doc_type === 'EZZ' &&
           syncError.field_key.startsWith('контрагент_') &&
           !readOnly && (
-            <span className="flex gap-1.5">
+            <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"
                 disabled={resolveConflictMutation.isPending}
@@ -523,18 +574,30 @@ export default function TransportDocumentsPanel({
         <div>
           <h2 className="text-lg font-semibold">ЭТрН и транспортные документы</h2>
         </div>
-        {!readOnly && (
-          <button
-            type="button"
-            disabled={generateMutation.isPending}
-            onClick={() => generateMutation.mutate()}
-            className="rounded bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          >
-            {generateMutation.isPending
-              ? 'Создаём…'
-              : `Сгенерировать ЭТрН${unloadCount > 0 ? ` (${unloadCount} выгрузок)` : ''}`}
-          </button>
-        )}
+        {!readOnly &&
+          (() => {
+            const etrnDocs = visibleDocuments.filter(
+              (doc) => doc.doc_type === 'ETRN',
+            )
+            const missingEtrn =
+              unloadCount > 0 ? Math.max(0, unloadCount - etrnDocs.length) : 0
+            const shouldShow = etrnDocs.length === 0 || missingEtrn > 0
+            if (!shouldShow) return null
+            const label =
+              missingEtrn > 0
+                ? `Сгенерировать ЭТрН (${missingEtrn} выгруз.)`
+                : 'Сгенерировать ЭТрН'
+            return (
+              <button
+                type="button"
+                disabled={generateMutation.isPending}
+                onClick={() => generateMutation.mutate()}
+                className="rounded bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {generateMutation.isPending ? 'Создаём…' : label}
+              </button>
+            )
+          })()}
       </div>
 
       <div className="mt-4 overflow-hidden rounded-xl border-2 border-slate-200">
@@ -623,7 +686,18 @@ export default function TransportDocumentsPanel({
                             Просмотр
                           </button>
                         )}
-                        {!readOnly && type === 'ETRN' && (
+                        {!readOnly &&
+                          type === 'ETRN' &&
+                          (() => {
+                            const etrnDocs = visibleDocuments.filter(
+                              (doc) => doc.doc_type === 'ETRN',
+                            )
+                            const missingEtrn =
+                              unloadCount > 0
+                                ? Math.max(0, unloadCount - etrnDocs.length)
+                                : 0
+                            return etrnDocs.length === 0 || missingEtrn > 0
+                          })() && (
                           <button
                             type="button"
                             disabled={generateMutation.isPending}
@@ -649,10 +723,10 @@ export default function TransportDocumentsPanel({
                             type="button"
                             disabled={syncMutation.isPending}
                             onClick={() => syncMutation.mutate([type])}
-                            title="Подтянуть документы из Saby по контрагентам сделки"
+                            title="Обновить из Saby: подтянуть документы контрагентов сделки"
                             className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-sm transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            Синхронизировать
+                            {syncMutation.isPending ? '⏳ Обновляем' : 'Обновить'}
                           </button>
                         )}
                         {latest && (
@@ -664,23 +738,14 @@ export default function TransportDocumentsPanel({
                             QR из Saby
                           </button>
                         )}
-                        {latest && latest.saby_doc_id && (
-                          <button
-                            type="button"
-                            disabled={
-                              refreshMutation.isPending &&
-                              refreshMutation.variables === latest.id
-                            }
-                            onClick={() => refreshMutation.mutate(latest.id)}
-                            className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-sm transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {refreshMutation.isPending &&
-                            refreshMutation.variables === latest.id
-                              ? '⏳ Обновляем'
-                              : 'Обновить'}
-                          </button>
-                        )}
-                        {latest && !readOnly && latest.status !== 'sent_to_saby' && (
+                        {latest &&
+                          !readOnly &&
+                          latest.status !== 'sent_to_saby' &&
+                          !(
+                            type === 'EZZ' &&
+                            Boolean(latest.saby_doc_id) &&
+                            Boolean((latest.payload as { saby?: unknown } | undefined)?.saby)
+                          ) && (
                           <button
                             type="button"
                             disabled={sendMutation.isPending}
@@ -793,16 +858,16 @@ export default function TransportDocumentsPanel({
                   </button>
                   <div className="w-[min(19rem,calc(100vw-5.5rem))] min-w-0 p-3">
                     <div className="mb-1.5 flex items-center justify-between gap-3">
-                      <span className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
-                        Синхронизация с Saby
+                      <span className="text-sm font-semibold text-slate-800">
+                        Saby
                         {syncErrors.length > 0 && (
-                          <span className="rounded-full bg-orange-600 px-2 py-0.5 text-xs font-bold text-white">
-                            ⛔ Ошибки: {syncErrors.length}
+                          <span className="ml-2 text-xs font-bold text-red-700">
+                            Ошибки: {syncErrors.length}
                           </span>
                         )}
                         {syncWarnings.length > 0 && (
-                          <span className="rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-white">
-                            ⚠ Предупреждения: {syncWarnings.length}
+                          <span className="ml-2 text-xs font-bold text-amber-700">
+                            Вопросы: {syncWarnings.length}
                           </span>
                         )}
                       </span>
@@ -815,16 +880,9 @@ export default function TransportDocumentsPanel({
                         ×
                       </button>
                     </div>
-                    {syncErrors.length > 0 && (
-                      <ul className="space-y-1.5">
-                        {syncErrors.map(renderSyncItem)}
-                      </ul>
-                    )}
-                    {syncWarnings.length > 0 && (
-                      <ul className="mt-1.5 space-y-1.5">
-                        {syncWarnings.map(renderSyncItem)}
-                      </ul>
-                    )}
+                    <ul className="space-y-1">
+                      {[...syncErrors, ...syncWarnings].map(renderSyncItem)}
+                    </ul>
                   </div>
                 </div>
               )}
@@ -999,6 +1057,58 @@ export default function TransportDocumentsPanel({
         >
           {syncFeedback}
         </p>
+      )}
+      {sendResult && (
+        <div className="mt-3 space-y-2" aria-live="polite">
+          {sendResult.warnings.length > 0 && (
+            <div
+              role="status"
+              className="rounded-lg border-2 border-amber-500 bg-amber-100 px-3 py-2 text-sm text-amber-950 shadow-sm"
+            >
+              <p className="font-semibold text-amber-950">
+                ⚠ Предупреждения нашей проверки (отправку не блокируют)
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 font-medium">
+                {sendResult.warnings.map((warning) => (
+                  <li key={`${warning.field_key}-${warning.message}`}>
+                    {warning.field_label ? `${warning.field_label}: ` : ''}
+                    {warning.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {sendSabyError && (
+            <div
+              role="alert"
+              className="rounded border border-orange-400 bg-orange-50 px-3 py-2 text-xs text-orange-950"
+            >
+              <p className="font-semibold">
+                {sendSabyError.status || 'Ошибка Saby'}
+              </p>
+              {sendSabyError.message && (
+                <p className="mt-0.5">{sendSabyError.message}</p>
+              )}
+              {sendSabyError.sabyMessage &&
+                sendSabyError.sabyMessage !== sendSabyError.message && (
+                  <p className="mt-0.5">
+                    Текст ошибки Saby: {sendSabyError.sabyMessage}
+                  </p>
+                )}
+              {(sendErrorDocInfo || sendErrorFieldInfo) && (
+                <p className="mt-0.5 text-orange-900">
+                  {sendErrorDocInfo && <span>Документ: {sendErrorDocInfo}</span>}
+                  {sendErrorDocInfo && sendErrorFieldInfo && (
+                    <span> · </span>
+                  )}
+                  {sendErrorFieldInfo && (
+                    <span>Поле: {sendErrorFieldInfo}</span>
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       )}
       {error && (
         <p className="mt-3 rounded bg-red-50 px-2 py-1 text-xs text-red-700">{error}</p>
@@ -1275,7 +1385,13 @@ export default function TransportDocumentsPanel({
                     Обновить из Saby
                   </button>
                 )}
-              {!readOnly && drawerDocument.status !== 'sent_to_saby' && (
+              {!readOnly &&
+                drawerDocument.status !== 'sent_to_saby' &&
+                !(
+                  drawerDocument.doc_type === 'EZZ' &&
+                  Boolean(drawerDocument.saby_doc_id) &&
+                  Boolean((drawerDocument.payload as { saby?: unknown } | undefined)?.saby)
+                ) && (
                 <button
                   type="button"
                   disabled={sendMutation.isPending}

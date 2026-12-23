@@ -138,11 +138,74 @@ def _summary_attachment(session: Session, document: TransportDocument) -> tuple[
     return f"{document.doc_type}_{number}.txt", encoded
 
 
+def etrn_precheck_warnings(
+    session: Session, document: TransportDocument
+) -> list[dict[str, str]]:
+    """Наши проверки реквизитов ЭТрН перед Saby: только предупреждения.
+
+    Ничего не блокируют — возвращаются в ответе отправки, сохраняются
+    как SyncError(kind="warning") и показываются отдельно от ошибок Saby.
+    """
+    snapshot = transport.build_payload(session, document.deal_id)
+    stored = document.payload or {}
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    unload_point = (
+        stored.get("unload_point")
+        or (route_rows[0].get("точка_выгрузки", "") if route_rows else "")
+        or ""
+    )
+    checks = [
+        (
+            "наименование",
+            "Наименование груза",
+            (snapshot.get("cargo") or {}).get("наименование", ""),
+            "Не заполнено наименование груза",
+        ),
+        (
+            "точка_загрузки",
+            "Точка загрузки",
+            snapshot.get("load_point", ""),
+            "Не заполнена точка загрузки",
+        ),
+        (
+            "точка_выгрузки",
+            "Точка выгрузки",
+            unload_point,
+            "Не заполнена точка выгрузки",
+        ),
+    ]
+    warnings: list[dict[str, str]] = [
+        {"field_key": key, "field_label": label, "message": message}
+        for key, label, value, message in checks
+        if not str(value).strip()
+    ]
+
+    rows = transport._tab_rows(session, document.deal_id, "counterparties")
+    client_row = _counterparty(rows, ("заказчик", "клиент", "грузоотправитель"))
+    carrier_row = _counterparty(rows, ("перевозчик",))
+    recipient_row = carrier_row or client_row
+    recipient_inn = "".join(
+        ch for ch in recipient_row.get("контрагент_инн", "") if ch.isdigit()
+    )
+    if len(recipient_inn) not in (10, 12):
+        warnings.append(
+            {
+                "field_key": "контрагент_инн",
+                "field_label": "ИНН контрагента",
+                "message": (
+                    "Не указан ИНН контрагента для отправки в Saby: "
+                    "заполните реквизиты контрагента в заказе"
+                ),
+            }
+        )
+    return warnings
+
+
 def send_document_to_saby(session: Session, document: TransportDocument) -> dict[str, Any]:
     """Создать документ в Saby и (для ЭТрН) попытаться отправить черновик.
 
-    Возвращает {"created_id", "link", "sent", "message"}. sent=True только
-    когда Saby подтвердил отправку черновика (ЭТрН). В остальных случаях
+    Возвращает {"created_id", "link", "sent", "message", "saby_error"}. sent=True
+    только когда Saby подтвердил отправку черновика (ЭТрН). В остальных случаях
     документ создан в Saby черновиком: его подписывают/отправляют в Saby,
     а статус к нам возвращается кнопкой обновления.
     """
@@ -171,7 +234,9 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
     recipient_inn = "".join(
         ch for ch in recipient_row.get("контрагент_инн", "") if ch.isdigit()
     )
-    if len(recipient_inn) not in (10, 12):
+    if len(recipient_inn) not in (10, 12) and document.doc_type != "ETRN":
+        # Для ЭТрН это предупреждение (см. etrn_precheck_warnings), запрос в Saby
+        # всё равно отправляем; остальные типы документов проверяем как раньше.
         raise SabySendError(
             "Не указан ИНН контрагента для отправки в Saby: "
             "заполните реквизиты контрагента в заказе"
@@ -222,6 +287,7 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
     )
     sent = False
     draft_send_failed = False
+    saby_error = ""
 
     if document.doc_type == "ETRN":
         try:
@@ -273,11 +339,12 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
             message = "Черновик ЭТрН отправлен контрагенту через Saby."
         except SabySendError as exc:
             # Документ создан, но отправка черновика упала (например, HTTP 500) —
-            # это уже ошибка, а не просто предупреждение о черновике.
+            # это уже ошибка Saby, а не просто предупреждение о черновике.
             draft_send_failed = True
+            saby_error = _short_error(exc) or "Saby вернул ошибку"
             message = (
                 "Документ создан в Saby черновиком (ссылка — в карточке документа), "
-                f"отправить черновик не удалось: {_short_error(exc)}. "
+                f"но Saby вернул ошибку при отправке черновика: {saby_error}. "
                 "Подпишите его в Saby — принятый статус подтянется автоматически."
             )
 
@@ -286,5 +353,6 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
         "link": link,
         "sent": sent,
         "draft_send_failed": draft_send_failed,
+        "saby_error": saby_error,
         "message": message,
     }

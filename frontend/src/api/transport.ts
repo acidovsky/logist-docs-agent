@@ -24,6 +24,63 @@ export interface RoutePoint {
   updated_at: string
 }
 
+// Предупреждение нашей проверки перед отправкой в Saby.
+export interface SendWarningItem {
+  field_key: string
+  field_label: string
+  message: string
+}
+
+// Структурированная ошибка Saby при отправке документа.
+export interface SabySendErrorInfo {
+  status: string
+  message: string
+  sabyMessage: string
+  documentId: number | null
+  docType: string
+  fieldKey: string
+  fieldLabel: string
+  warnings: SendWarningItem[]
+}
+
+export function parseSabySendError(detail: unknown): SabySendErrorInfo | null {
+  if (!detail || typeof detail !== 'object') return null
+  const record = detail as Record<string, unknown>
+  if (record.kind !== 'saby_error' && record.status !== 'Ошибка Saby') {
+    return null
+  }
+  const rawWarnings = Array.isArray(record.warnings) ? record.warnings : []
+  const warnings: SendWarningItem[] = rawWarnings
+    .filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === 'object',
+    )
+    .map((item) => ({
+      field_key: typeof item.field_key === 'string' ? item.field_key : '',
+      field_label: typeof item.field_label === 'string' ? item.field_label : '',
+      message: typeof item.message === 'string' ? item.message : '',
+    }))
+    .filter((item) => item.message)
+  const documentIdRaw = record.document_id ?? record.transport_document_id
+  const documentId =
+    typeof documentIdRaw === 'number'
+      ? documentIdRaw
+      : typeof documentIdRaw === 'string' && documentIdRaw.trim()
+        ? Number(documentIdRaw)
+        : null
+  return {
+    status: typeof record.status === 'string' && record.status ? record.status : 'Ошибка Saby',
+    message: typeof record.message === 'string' ? record.message : '',
+    sabyMessage:
+      typeof record.saby_message === 'string' ? record.saby_message : '',
+    documentId: Number.isFinite(documentId) ? documentId : null,
+    docType: typeof record.doc_type === 'string' ? record.doc_type : '',
+    fieldKey: typeof record.field_key === 'string' ? record.field_key : '',
+    fieldLabel: typeof record.field_label === 'string' ? record.field_label : '',
+    warnings,
+  }
+}
+
 // Электронный транспортный документ (ЭЗЗ, ЭТрН, ПЭ, ЭР, ДО, путевой).
 export interface TransportDocumentItem {
   id: number
@@ -39,6 +96,10 @@ export interface TransportDocumentItem {
   // QR приходит готовым из Saby; локально мы его не генерируем.
   saby_qr_url: string
   payload: Record<string, unknown>
+  // Предупреждения нашей проверки при отправке (не блокируют Saby).
+  send_warnings?: SendWarningItem[]
+  // Ответ/сообщение Saby по последней отправке.
+  send_message?: string
   created_at: string
   updated_at: string
 }
@@ -136,7 +197,8 @@ export async function generateEtrn(
   return response.data
 }
 
-// Заглушка отправки в Saby.
+// Отправка документа в Saby. Для ЭТрН предупреждения нашей проверки
+// возвращаются в send_warnings и не блокируют отправку.
 export async function sendTransportToSaby(
   documentId: number,
 ): Promise<TransportDocumentItem> {

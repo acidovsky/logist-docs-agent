@@ -11,6 +11,7 @@ from ..schemas import (
     RoutePointCreate,
     RoutePointRead,
     ScenarioRead,
+    SendWarningRead,
     SyncErrorRead,
     TimelineEventRead,
     TransportDocumentCreate,
@@ -287,24 +288,72 @@ def send_to_saby(
     document_id: int,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> TransportDocument:
-    """Отправить документ в Saby (ЭТрН предварительно проверяется)."""
+) -> TransportDocumentRead:
+    """Отправить документ в Saby.
+
+    Проверки ЭТрН на нашей стороне возвращаются предупреждениями и не
+    блокируют запрос в Saby. Если Saby вернул ошибку — отдаём её отдельно
+    структурированным ответом «Ошибка Saby» вместе с предупреждениями.
+    """
     document = _document(document_id, current_user, session, edit=True)
+    doc_pk = document.id
+    doc_type = document.doc_type
     try:
-        return transport.send_to_saby(session, document, author_user_id=current_user.id)
+        sent = transport.send_to_saby(
+            session, document, author_user_id=current_user.id
+        )
+    except transport.SabySendFailure as exc:
+        label = TRANSPORT_DOC_LABELS.get(doc_type, doc_type)
+        activity.log_activity(
+            session, document.deal_id, current_user,
+            title=f"Ошибка Saby при отправке {label}",
+            description=exc.saby_message,
+            event_type="error",
+            transport_document_id=doc_pk,
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "kind": "saby_error",
+                "status": "Ошибка Saby",
+                "message": exc.message,
+                "saby_message": exc.saby_message,
+                "transport_document_id": doc_pk,
+                "document_id": doc_pk,
+                "doc_type": doc_type,
+                "field_key": exc.field_key,
+                "field_label": exc.field_label,
+                "warnings": exc.warnings,
+            },
+        ) from exc
     except ValueError as exc:
-        label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+        label = TRANSPORT_DOC_LABELS.get(doc_type, doc_type)
         activity.log_activity(
             session, document.deal_id, current_user,
             title=f"Не удалось отправить {label} в Saby",
             description=str(exc),
             event_type="error",
-            transport_document_id=document.id,
+            transport_document_id=doc_pk,
         )
         session.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
+
+    warnings = transport.etrn_precheck_warnings(session, sent)
+    payload = sent.payload if isinstance(sent.payload, dict) else {}
+    last_send = payload.get("saby_last_send")
+    send_message = ""
+    if isinstance(last_send, dict):
+        send_message = str(last_send.get("message") or "")
+    response = TransportDocumentRead.model_validate(sent)
+    return response.model_copy(
+        update={
+            "send_warnings": [SendWarningRead(**warning) for warning in warnings],
+            "send_message": send_message,
+        }
+    )
 
 
 @router.post("/transport-documents/{document_id}/refresh-saby")

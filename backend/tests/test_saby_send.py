@@ -141,3 +141,160 @@ def test_send_etrn_sends_draft_to_counterparty(
     execute_action = params_seen[-1]["Документ"]["Этап"]["Действие"]
     assert "СледующийЭтап" in execute_action
     assert "Следующий этап" not in execute_action
+
+
+def test_send_etrn_warnings_do_not_block_saby(client, user_headers, fake_saby_send):
+    """Незаполненные поля ЭТрН — только предупреждения: запрос в Saby уходит."""
+    calls, _params = fake_saby_send
+    deal = _deal_with_counterparty(client, user_headers)
+    # Убираем ИНН: проверка должна стать предупреждением, а не блокировкой.
+    fields = client.get(f"/api/deals/{deal['id']}/fields", headers=user_headers).json()
+    cp_row = next(t for t in fields["tabs"] if t["key"] == "counterparties")["rows"][0]["id"]
+    cleared = client.patch(
+        f"/api/deals/{deal['id']}/fields/values",
+        json={
+            "tab": "counterparties",
+            "row_id": cp_row,
+            "field_key": "контрагент_инн",
+            "value": "",
+        },
+        headers=user_headers,
+    )
+    assert cleared.status_code == 200, cleared.text
+
+    created_doc = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    assert created_doc.status_code == 201
+
+    sent = client.post(
+        f"/api/transport-documents/{created_doc.json()['id']}/send-to-saby",
+        headers=user_headers,
+    )
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["status"] == "sent_to_saby"
+    assert calls == [
+        "СБИС.ЗаписатьДокумент",
+        "СБИС.ПодготовитьДействие",
+        "СБИС.ВыполнитьДействие",
+    ]
+    warning_keys = {w["field_key"] for w in sent.json()["send_warnings"]}
+    assert {
+        "наименование",
+        "точка_загрузки",
+        "точка_выгрузки",
+        "контрагент_инн",
+    } <= warning_keys
+
+    errors = client.get(
+        f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
+    ).json()
+    precheck = [e for e in errors if e["field_key"] in warning_keys]
+    assert precheck, errors
+    assert all(e["kind"] == "warning" for e in precheck)
+
+
+def test_send_etrn_saby_error_is_structured(
+    client, user_headers, fake_saby_send, monkeypatch
+):
+    """Saby вернул ошибку при создании ЭТрН: отдельный статус «Ошибка Saby»."""
+    deal = _deal_with_counterparty(client, user_headers)
+    created_doc = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    assert created_doc.status_code == 201
+    doc_id = created_doc.json()["id"]
+
+    def failing_call(token, method, params, use_mock=False):
+        if "ЗаписатьДокумент" in method:
+            raise RuntimeError(
+                "Ошибка Saby при вызове метода СБИС.ЗаписатьДокумент: "
+                "HTTP 500 Недоступен сервис"
+            )
+        return {}
+
+    monkeypatch.setattr(saby_import, "call_saby_method", failing_call)
+
+    sent = client.post(
+        f"/api/transport-documents/{doc_id}/send-to-saby",
+        headers=user_headers,
+    )
+    assert sent.status_code == 400, sent.text
+    detail = sent.json()["detail"]
+    assert isinstance(detail, dict), detail
+    assert detail["status"] == "Ошибка Saby"
+    assert "HTTP 500 Недоступен сервис" in detail["saby_message"]
+    assert detail["document_id"] == doc_id
+    assert detail["doc_type"] == "ETRN"
+    assert detail["field_key"] == "saby_send"
+    assert {"наименование", "точка_загрузки", "точка_выгрузки"} <= {
+        w["field_key"] for w in detail["warnings"]
+    }
+
+    errors = client.get(
+        f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
+    ).json()
+    saby_issue = next(e for e in errors if e["field_key"] == "saby_send")
+    assert saby_issue["kind"] == "error"
+    assert "HTTP 500 Недоступен сервис" in saby_issue["message"]
+
+
+def test_send_etrn_draft_send_saby_error_is_structured(
+    client, user_headers, fake_saby_send, monkeypatch
+):
+    """Документ создан, но Saby упал на отправке черновика — «Ошибка Saby»."""
+    deal = _deal_with_counterparty(client, user_headers)
+    created_doc = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    assert created_doc.status_code == 201
+    doc_id = created_doc.json()["id"]
+
+    def failing_action(token, method, params, use_mock=False):
+        if "ЗаписатьДокумент" in method:
+            return {
+                "Идентификатор": "fake-real-1",
+                "СсылкаДляНашаОрганизация": "https://online.sbis.ru/opendoc.html?guid=fake-real-1",
+            }
+        if "ПодготовитьДействие" in method:
+            return {"Этап": [{"Вложение": [{"Идентификатор": "att-1"}]}]}
+        if "ВыполнитьДействие" in method:
+            raise RuntimeError(
+                "Ошибка Saby при вызове метода СБИС.ВыполнитьДействие: "
+                "Не указан получатель черновика"
+            )
+        return {}
+
+    monkeypatch.setattr(saby_import, "call_saby_method", failing_action)
+
+    sent = client.post(
+        f"/api/transport-documents/{doc_id}/send-to-saby",
+        headers=user_headers,
+    )
+    assert sent.status_code == 400, sent.text
+    detail = sent.json()["detail"]
+    assert isinstance(detail, dict), detail
+    assert detail["status"] == "Ошибка Saby"
+    assert "Не указан получатель черновика" in detail["saby_message"]
+    assert detail["document_id"] == doc_id
+    assert detail["field_label"] == "Отправка черновика ЭТрН"
+    assert detail["warnings"]
+
+    docs = client.get(
+        f"/api/deals/{deal['id']}/transport-documents", headers=user_headers
+    ).json()
+    assert docs[0]["saby_doc_id"] == "fake-real-1"
+    assert docs[0]["status"] == "created"
+
+    errors = client.get(
+        f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
+    ).json()
+    saby_issue = next(e for e in errors if e["field_key"] == "saby_send")
+    assert saby_issue["kind"] == "error"
+    assert "Не указан получатель черновика" in saby_issue["message"]
