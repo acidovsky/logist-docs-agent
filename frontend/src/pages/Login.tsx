@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { login } from '../api/auth'
 import { getErrorMessage, setToken } from '../api/client'
 
 export default function Login() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const next = searchParams.get('next')
+  const expired = searchParams.get('expired') === '1'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -16,8 +19,8 @@ export default function Login() {
     setLoading(true)
     try {
       const token = await login(email, password)
-      setToken(token.access_token)
-      navigate('/deals')
+      setToken(token.access_token, token.refresh_token)
+      navigate(next && next.startsWith('/') ? next : '/deals')
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
@@ -28,6 +31,11 @@ export default function Login() {
   return (
     <section className="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-6">
       <h1 className="text-2xl font-semibold">Вход</h1>
+      {expired && !error && (
+        <p className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Сессия истекла. Войдите снова — после входа откроется предыдущая страница.
+        </p>
+      )}
       <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <label className="block">
           <span className="text-sm font-medium text-slate-700">Электронная почта</span>

@@ -31,7 +31,7 @@ export default function Register() {
       })
       // После регистрации сразу входим, чтобы пользователь попал в приложение.
       const token = await login(email, password)
-      setToken(token.access_token)
+      setToken(token.access_token, token.refresh_token)
       navigate('/deals')
     } catch (err) {
       setError(getErrorMessage(err))

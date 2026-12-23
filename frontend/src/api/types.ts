@@ -143,6 +143,8 @@ export const DOCUMENT_TYPE_TABS: Record<string, string> = {
 export interface Token {
   access_token: string
   token_type: string
+  // Долгоживущий токен обновления: клиент сам меняет по нему access-токен.
+  refresh_token?: string | null
 }
 
 export type DealStatus = 'open' | 'complete'

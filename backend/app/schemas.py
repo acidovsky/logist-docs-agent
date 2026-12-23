@@ -393,6 +393,15 @@ class Token(BaseModel):
 
     access_token: str
     token_type: str
+    # Долгоживущий токен обновления: по нему клиент сам получает новый
+    # access-токен, когда прежний истёк (без повторного входа).
+    refresh_token: Optional[str] = None
+
+
+class RefreshRequest(BaseModel):
+    """Запрос обновления access-токена по refresh-токену."""
+
+    refresh_token: str
 
 
 class TokenData(BaseModel):
@@ -626,6 +635,14 @@ class TransportDocumentCreate(BaseModel):
     carrier_phone: str = ""
 
 
+class SendWarningRead(BaseModel):
+    """Предупреждение нашей проверки перед отправкой в Saby."""
+
+    field_key: str
+    field_label: str = ""
+    message: str
+
+
 class TransportDocumentRead(BaseModel):
     """Ответ с электронным транспортным документом."""
 
@@ -641,6 +658,10 @@ class TransportDocumentRead(BaseModel):
     carrier_phone: str = ""
     saby_qr_url: str = ""
     payload: dict = {}
+    # Предупреждения нашей проверки при отправке (не блокируют Saby).
+    send_warnings: list[SendWarningRead] = []
+    # Ответ/сообщение Saby по последней отправке.
+    send_message: str = ""
     created_at: datetime
     updated_at: datetime
 
