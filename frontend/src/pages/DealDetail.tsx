@@ -858,7 +858,7 @@ export default function DealDetail() {
                 {(
                   [
                     { value: 'own', label: 'Свой транспорт' },
-                    { value: 'hired', label: 'Наёмный перевозчик' },
+                    { value: 'hired', label: 'Новый перевозчик' },
                     { value: 'mixed', label: 'Смешанный' },
                   ] as const
                 ).map((option) => {

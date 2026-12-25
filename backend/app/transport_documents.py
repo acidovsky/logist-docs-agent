@@ -10,7 +10,7 @@ from __future__ import annotations
 # Сценарий перевозки. Значение хранится в Deal.carrier_type.
 CARRIER_TYPES: dict[str, str] = {
     "own": "Свой транспорт",
-    "hired": "Наёмный перевозчик",
+    "hired": "Новый перевозчик",
     "mixed": "Смешанный",
 }
 

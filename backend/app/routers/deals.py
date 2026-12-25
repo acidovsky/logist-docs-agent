@@ -582,7 +582,7 @@ def create_deal(
     session.add(deal)
     session.commit()
     session.refresh(deal)
-    carrier_labels = {"own": "Свой транспорт", "hired": "Наёмный перевозчик", "mixed": "Смешанный"}
+    carrier_labels = {"own": "Свой транспорт", "hired": "Новый перевозчик", "mixed": "Смешанный"}
     activity.log_activity(
         session, deal.id, current_user,
         title=f"Создан заказ № {next_number}",
@@ -980,7 +980,7 @@ def update_deal(
     session.add(deal)
 
     # Журнал: что именно изменилось в заказе (одно событие на сохранение).
-    carrier_labels = {"own": "Свой транспорт", "hired": "Наёмный перевозчик", "mixed": "Смешанный"}
+    carrier_labels = {"own": "Свой транспорт", "hired": "Новый перевозчик", "mixed": "Смешанный"}
     side_labels = {"": "не выбрано", "external": "Внешняя компания", "us": "Мы (Тахион)"}
     def _yn(value: bool) -> str:
         return "вкл" if value else "выкл"
