@@ -60,17 +60,6 @@ export default function FleetPicker({
 
   return (
     <div>
-      {hidden.length > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowHidden((v) => !v)}
-          className="mb-2 text-sm text-slate-500 underline"
-          aria-expanded={showHidden}
-        >
-          Скрыто неподходящих/неполных: {hidden.length} —{' '}
-          {showHidden ? 'свернуть' : 'показать'}
-        </button>
-      )}
       <div className="flex flex-wrap gap-2">
       {shown.map((vehicle) => {
         const key = fleetVehicleKey(vehicle)
@@ -161,6 +150,17 @@ export default function FleetPicker({
         )
       })}
       </div>
+      {hidden.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowHidden((v) => !v)}
+          className="mt-2 text-sm text-slate-500 underline"
+          aria-expanded={showHidden}
+        >
+          Скрыто неподходящих/неполных: {hidden.length} —{' '}
+          {showHidden ? 'свернуть' : 'показать'}
+        </button>
+      )}
     </div>
   )
 }

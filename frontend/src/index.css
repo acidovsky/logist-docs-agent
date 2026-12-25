@@ -540,7 +540,8 @@ html[data-theme='dark'] .text-cyan-700 {
 
 html[data-theme='dark'] .text-green-800,
 html[data-theme='dark'] .text-green-900,
-html[data-theme='dark'] .text-emerald-600 {
+html[data-theme='dark'] .text-emerald-600,
+html[data-theme='dark'] .text-emerald-900 {
   color: var(--azw-success-text);
 }
 
@@ -602,6 +603,50 @@ html[data-theme='dark'] .from-blue-50 {
 
 html[data-theme='dark'] .to-white {
   --tw-gradient-to: var(--azw-widget);
+}
+
+/* Тёмная тема: панель «Свой транспорт» — все плашки и карточки на
+   тёмно-зелёном фоне, без тёмно-серых прямоугольников. */
+html[data-theme='dark'] .azw-fleet-panel {
+  background-color: #052e16;
+  border-color: #14532d;
+}
+
+html[data-theme='dark'] .azw-fleet-panel .bg-white,
+html[data-theme='dark'] .azw-fleet-panel .bg-white\/90,
+html[data-theme='dark'] .azw-fleet-panel .bg-white\/60,
+html[data-theme='dark'] .azw-fleet-panel .bg-slate-50,
+html[data-theme='dark'] .azw-fleet-panel .bg-slate-100,
+html[data-theme='dark'] .azw-fleet-panel .bg-slate-100\/60,
+html[data-theme='dark'] .azw-fleet-panel .bg-emerald-50,
+html[data-theme='dark'] .azw-fleet-panel .bg-emerald-100,
+html[data-theme='dark'] .azw-fleet-panel .bg-blue-50,
+html[data-theme='dark'] .azw-fleet-panel .bg-blue-100,
+html[data-theme='dark'] .azw-fleet-panel .bg-blue-100\/60,
+html[data-theme='dark'] .azw-fleet-panel .bg-amber-50,
+html[data-theme='dark'] .azw-fleet-panel .bg-amber-100 {
+  background-color: #032b16;
+}
+
+html[data-theme='dark'] .azw-fleet-panel .hover\:bg-blue-50:hover,
+html[data-theme='dark'] .azw-fleet-panel .hover\:bg-blue-100:hover,
+html[data-theme='dark'] .azw-fleet-panel .hover\:bg-blue-100\/60:hover,
+html[data-theme='dark'] .azw-fleet-panel .hover\:bg-slate-50:hover,
+html[data-theme='dark'] .azw-fleet-panel .hover\:bg-slate-100:hover {
+  background-color: #073a1e;
+}
+
+html[data-theme='dark'] .azw-fleet-panel .border-slate-300 {
+  border-color: #14532d;
+}
+
+html[data-theme='dark'] .azw-fleet-panel .border-blue-500,
+html[data-theme='dark'] .azw-fleet-panel .hover\:border-blue-500:hover {
+  border-color: #22c55e;
+}
+
+html[data-theme='dark'] .azw-fleet-panel .text-slate-500 {
+  color: #a7f3d0;
 }
 
 /* Подсказка над иконкой раздела в шапке таблицы: видна при наведении. */

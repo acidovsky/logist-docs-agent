@@ -888,20 +888,10 @@ export default function DealDetail() {
               </div>
             </div>
             {isOwnCarrier && (
-              <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50 p-3">
-                <p className="text-sm font-semibold text-emerald-900">
+              <div className="azw-fleet-panel rounded-xl border-2 border-emerald-500 bg-emerald-50 p-3">
+                <p className="mb-2 text-sm font-semibold text-emerald-900">
                   Свой транспорт — выберите машину
                 </p>
-                <p className="mb-2 mt-0.5 text-xs text-emerald-800">
-                  Нажмите на машину — она сразу добавится в раздел
-                  «Транспорт» этого заказа, поля можно будет
-                  поправить там. Требование из заявки при этом не меняется.
-                </p>
-                {dealQuery.data?.transport_summary && (
-                  <p className="mb-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-medium text-emerald-900">
-                    {dealQuery.data.transport_summary}
-                  </p>
-                )}
                 <FleetPicker
                   vehicles={fleetQuery.data ?? []}
                   loading={fleetQuery.isLoading}
