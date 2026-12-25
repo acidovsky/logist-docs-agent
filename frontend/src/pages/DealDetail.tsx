@@ -1133,11 +1133,7 @@ export default function DealDetail() {
           </div>
         </details>
 
-        {canEdit && checklistQuery.data && !canComplete && (
-          <p className="mt-1 text-xs text-slate-500">
-            Не хватает заполненных разделов: {missingSections.join(', ')}
-          </p>
-        )}
+
         {statusError && (
           <p className="mt-1 text-sm text-red-600">{statusError}</p>
         )}
