@@ -370,6 +370,62 @@ def send_to_saby(
     )
 
 
+@router.post(
+    "/transport-documents/{document_id}/save-draft",
+    response_model=TransportDocumentRead,
+)
+def save_draft_to_saby(
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> TransportDocumentRead:
+    """Принудительно сохранить поля заказа в черновик документа Saby."""
+    document = _document(document_id, current_user, session, edit=True)
+    doc_pk = document.id
+    doc_type = document.doc_type
+    try:
+        saved = transport.save_draft_to_saby(
+            session, document, author_user_id=current_user.id
+        )
+    except transport.SabySendFailure as exc:
+        label = TRANSPORT_DOC_LABELS.get(doc_type, doc_type)
+        activity.log_activity(
+            session, document.deal_id, current_user,
+            title=f"Ошибка Saby при сохранении черновика {label}",
+            description=exc.saby_message,
+            event_type="error",
+            transport_document_id=doc_pk,
+        )
+        session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "kind": "saby_error",
+                "status": "Ошибка Saby",
+                "message": exc.message,
+                "saby_message": exc.saby_message,
+                "transport_document_id": doc_pk,
+                "document_id": doc_pk,
+                "doc_type": doc_type,
+                "field_key": exc.field_key,
+                "field_label": exc.field_label,
+                "warnings": exc.warnings,
+            },
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
+
+    warnings = transport.etrn_precheck_warnings(session, saved)
+    return _document_read(saved).model_copy(
+        update={
+            "send_warnings": [SendWarningRead(**warning) for warning in warnings],
+            "send_message": "Черновик обновлён в Saby.",
+        }
+    )
+
+
 @router.post("/transport-documents/{document_id}/refresh-saby")
 def refresh_document_from_saby(
     document_id: int,

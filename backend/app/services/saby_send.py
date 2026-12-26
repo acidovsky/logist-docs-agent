@@ -12,6 +12,8 @@
 """
 
 import base64
+import datetime as dt
+import re
 from typing import Any, Optional
 
 from sqlmodel import Session
@@ -216,6 +218,280 @@ def etrn_precheck_warnings(
     return warnings
 
 
+def _split_fio(value: str) -> dict[str, str]:
+    """ФИО одной строкой → Фамилия / Имя / Отчество."""
+    parts = [part for part in str(value or "").split() if part]
+    return {
+        "Фамилия": parts[0] if parts else "",
+        "Имя": parts[1] if len(parts) > 1 else "",
+        "Отчество": " ".join(parts[2:]) if len(parts) > 2 else "",
+    }
+
+
+def _digits(value: object) -> str:
+    return "".join(ch for ch in str(value or "") if ch.isdigit())
+
+
+def _party_inn_block(party: dict[str, str]) -> dict[str, str]:
+    inn = _digits(party.get("контрагент_инн", ""))
+    if not inn:
+        return {}
+    if len(inn) == 12:
+        return {"ИННФЛ": inn}
+    return {"ИННЮЛ": inn}
+
+
+def _etrn_org(party: dict[str, str]) -> dict[str, Any]:
+    """Реквизиты организации/лица для подстановки ЭТрН."""
+    inn = _digits(party.get("контрагент_инн", ""))
+    name = (party.get("контрагент_название") or party.get("контрагент_фио") or "").strip()
+    kpp = (party.get("контрагент_кпп") or "").strip()
+    if len(inn) == 12:
+        fio = _split_fio(name)
+        if (party.get("контрагент_тип_лица") or "").strip().casefold() == "ип":
+            sv: dict[str, Any] = {"ИННФЛ": inn, "ФИО": fio}
+            ogrn = (party.get("контрагент_огрн_огрнип") or "").strip()
+            if ogrn:
+                sv["ОГРНИП"] = ogrn
+            id_sv: dict[str, Any] = {"СвИП": sv}
+        else:
+            id_sv = {"СвФЛ": {"ИННФЛ": inn, "ФИО": fio}}
+    else:
+        sv = {"НаимОрг": name}
+        if inn:
+            sv["ИННЮЛ"] = inn
+        if kpp:
+            sv["КПП"] = kpp
+        id_sv = {"СвЮЛУч": sv}
+    result: dict[str, Any] = {"ИдСв": id_sv}
+    address = (party.get("контрагент_адрес") or "").strip() or "-"
+    result["Адрес"] = {"АдрИнф": {"АдрТекст": address, "КодСтр": "643"}}
+    phone = (party.get("контрагент_телефон") or "").strip() or "-"
+    result["Контакт"] = {"Тлф": [{"value": phone}]}
+    return result
+
+
+def _parse_etrn_date(value: object) -> dt.date | None:
+    text = str(value or "").strip()
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d.%m.%y"):
+        try:
+            return dt.datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _etrn_date(value: object) -> str:
+    parsed = _parse_etrn_date(value) or dt.date.today()
+    return parsed.strftime("%d.%m.%Y")
+
+
+def _etrn_datetime(value: object, time_part: str = "09:00:00") -> str:
+    parsed = _parse_etrn_date(value) or dt.date.today()
+    return f"{parsed.strftime('%d.%m.%Y')}T{time_part}+03:00"
+
+
+def _parse_dimensions(value: str) -> dict[str, str] | None:
+    numbers = re.findall(r"\d+(?:[.,]\d+)?", value or "")
+    if len(numbers) < 3:
+        return None
+    length, width, height = (number.replace(",", ".") for number in numbers[:3])
+    return {"ДлЗнач": length, "ШирЗнач": width, "ВысЗнач": height}
+
+
+def _etrn_unload_point(session: Session, document: TransportDocument) -> str:
+    """Актуальная точка выгрузки документа (RoutePoint или поле маршрута)."""
+    if document.route_point_id is not None:
+        from ..models import RoutePoint
+
+        point = session.get(RoutePoint, document.route_point_id)
+        if point is not None and (point.address or "").strip():
+            return point.address.strip()
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    addresses = [
+        str(row.get("точка_выгрузки") or "").strip()
+        for row in route_rows
+        if str(row.get("точка_выгрузки") or "").strip()
+    ]
+    stored = str((document.payload or {}).get("unload_point") or "").strip()
+    if stored:
+        return stored
+    return addresses[0] if addresses else ""
+
+
+def _etrn_cargo(session: Session, deal_id: int) -> dict[str, Any]:
+    rows = transport._tab_rows(session, deal_id, "cargo")
+    row = rows[0] if rows else {}
+    item: dict[str, Any] = {
+        "ВидТар": (row.get("вид_тары") or "").strip() or "00",
+        "КолМестГр": (row.get("количество_мест") or "").strip() or "1",
+        "НаимГруз": (row.get("наименование") or "").strip() or "Не указано",
+        "Объем": (row.get("объем") or "").strip() or "0",
+        "СостГруз": (row.get("состояние_груза") or "").strip() or "Новая",
+        "СпУпак": (row.get("способ_упаковки") or "").strip() or "Отсутствует",
+        "Марк": [{"value": "Отсутствует"}],
+        "ПлМасГруз": {
+            "МасБрутЗнач": (row.get("масса_брутто") or "").strip() or "0"
+        },
+    }
+    dimensions = _parse_dimensions(row.get("габариты", ""))
+    if dimensions:
+        item["Габар"] = dimensions
+    return item
+
+
+def _etrn_driver(session: Session, deal_id: int) -> dict[str, Any] | None:
+    rows = transport._tab_rows(session, deal_id, "drivers")
+    if not rows:
+        return None
+    row = rows[0]
+    driver: dict[str, Any] = {
+        "Тлф": [{"value": (row.get("Водитель_телефон") or "").strip() or "-"}],
+        "ФИО": _split_fio(row.get("Водитель_фио", "")),
+    }
+    inn = _digits(row.get("Водитель_инн", ""))
+    if inn:
+        driver["ИННФЛ"] = inn
+    return driver
+
+
+def _etrn_vehicle(session: Session, deal_id: int) -> dict[str, Any]:
+    rows = transport._tab_rows(session, deal_id, "vehicles")
+    row = rows[0] if rows else {}
+    ownership = (row.get("тип_владения") or "").casefold()
+    vehicle: dict[str, Any] = {
+        "ТипВлад": "2" if any(word in ownership for word in ("аренд", "лизинг")) else "1"
+    }
+    plate = (row.get("госномер") or "").strip()
+    vin = (row.get("вин") or "").strip()
+    if plate:
+        vehicle["РегНомер"] = plate
+    if vin:
+        vehicle["НомерВИН"] = vin
+    park: dict[str, str] = {}
+    if (row.get("марка") or "").strip():
+        park["Марка"] = row["марка"].strip()
+    if (row.get("тип_тс") or "").strip():
+        park["Тип"] = row["тип_тс"].strip()
+    if (row.get("грузоподъемность") or "").strip():
+        park["Грузопод"] = row["грузоподъемность"].strip()
+    if (row.get("объем_кузова") or "").strip():
+        park["Вместим"] = row["объем_кузова"].strip()
+    if park:
+        vehicle["ПарТС"] = park
+    return {"ТС": vehicle}
+
+
+def _etrn_substitution(session: Session, document: TransportDocument) -> dict[str, Any]:
+    """Подстановка для СБИС.СгенерироватьВложение (Т1, КНД 1110339)."""
+    rows = transport._tab_rows(session, document.deal_id, "counterparties")
+    client_row = _counterparty(rows, ("заказчик", "клиент", "грузоотправитель"))
+    carrier_row = _counterparty(rows, ("перевозчик",))
+    recipient_row = carrier_row or client_row
+
+    cargo = _etrn_cargo(session, document.deal_id)
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    route = route_rows[0] if route_rows else {}
+    load_point = (route.get("точка_загрузки") or "").strip() or "-"
+    unload_point = _etrn_unload_point(session, document) or "-"
+    load_date = route.get("дата_погрузки", "")
+    unload_date = route.get("дата_выгрузки", "") or load_date
+    load_dt = _etrn_datetime(load_date, "09:00:00")
+    unload_dt = _etrn_datetime(unload_date, "10:00:00")
+
+    payload = document.payload if isinstance(document.payload, dict) else {}
+    saby_info = payload.get("saby") if isinstance(payload.get("saby"), dict) else {}
+    number = str(saby_info.get("number") or document.number or document.id)
+    doc_date = _etrn_date(saby_info.get("date") or "")
+
+    inn_block = _party_inn_block(client_row)
+    client_phone = (client_row.get("контрагент_телефон") or "").strip() or "-"
+    inf_go: dict[str, Any] = {
+        "ДатаТрН": doc_date,
+        "НомерТрН": number,
+        "СвГО": {"ГОЭксп": "0", "РекИдентГО": _etrn_org(client_row)},
+        "СвГП": {
+            "РекИдентГП": _etrn_org(client_row),
+            "АдресДостГр": {
+                "АдресИнф": {"АдрТекст": unload_point, "КодСтр": "643"}
+            },
+        },
+        "СвГруз": {"ОпГруз": [cargo]},
+        "УказГО": {
+            "ЗапрПерегруз": "1",
+            "УкНормПрвз": "Отсутствуют",
+            "СвПА": {
+                "ЛицоПА": "Грузоотправитель",
+                "СпосПерУкПА": "Электронное уведомление перевозчика о переадресовке",
+                "КонтПА": {"Тлф": [{"value": client_phone}]},
+            },
+        },
+        "СвПер": _etrn_org(recipient_row),
+        "СвТС": _etrn_vehicle(session, document.deal_id),
+        "СвПогруз": {
+            "ЗаявПогр": load_dt,
+            "КолМестПрием": cargo["КолМестГр"],
+            "МасБрутОтгр": cargo["ПлМасГруз"]["МасБрутЗнач"],
+            "МетОпрМасс": "01",
+            "НалКоорТочВрЗаяв": "1",
+            "НалКоорТочВрФПогр": "1",
+            "НалКоорТочВрФУбыт": "1",
+            "ФДатВрПриб": load_dt,
+            "ФДатВрУбыт": unload_dt,
+            "ФАдресПогр": {
+                "АдресИнф": {"АдрТекст": load_point, "КодСтр": "643"}
+            },
+        },
+    }
+    if inn_block:
+        inf_go["СвПогруз"]["СвЛицПогрГр"] = {
+            "СовпГОП": "1",
+            "ИдентРекГО": inn_block,
+        }
+        inf_go["СвПогруз"]["ВладИнфр"] = {
+            "СовпГОВ": "1",
+            "ИдентРекГО": inn_block,
+        }
+    driver = _etrn_driver(session, document.deal_id)
+    if driver:
+        inf_go["СвВодит"] = driver
+    return {
+        "1110339": {
+            "Файл": {
+                "Документ": {
+                    "СодИнфГО": inf_go,
+                }
+            }
+        }
+    }
+
+
+def _generate_etrn_attachment(
+    session: Session, document: TransportDocument
+) -> list[dict[str, Any]]:
+    """Сгенерировать формализованный XML титула Т1 с данными полей заказа."""
+    substitution = _etrn_substitution(session, document)
+    result = _call_saby(
+        "СБИС.СгенерироватьВложение",
+        {
+            "Документ": {
+                "Вложение": {
+                    "Тип": "ЭТрН",
+                    "Подтип": "1110339",
+                    "ВерсияФормата": "5.01",
+                    "Подстановка": substitution,
+                }
+            }
+        },
+    )
+    attachments = result.get("Вложение") or []
+    if isinstance(attachments, dict):
+        attachments = [attachments]
+    if not attachments:
+        raise SabySendError("Saby не вернул вложение ЭТрН")
+    return list(attachments)
+
+
 def _state_from_saby_result(result: dict[str, Any]) -> str:
     """Название состояния документа из ответа Saby, если оно там есть."""
     state = result.get("Состояние")
@@ -261,12 +537,17 @@ def _document_write_request(
             "заполните реквизиты контрагента в заказе"
         )
 
-    filename, encoded = _summary_attachment(session, document)
+    if document.doc_type == "ETRN":
+        # Формализованный титул Т1 (XML) с грузом, водителем, ТС и маршрутом.
+        attachments = _generate_etrn_attachment(session, document)
+    else:
+        filename, encoded = _summary_attachment(session, document)
+        attachments = [{"Имя": filename, "ДвоичныеДанные": encoded}]
     doc_params: dict[str, Any] = {
         "Тип": saby_type,
         "Регламент": {"Название": regulation_name},
         "Контрагент": party_of(recipient_row),
-        "Вложение": [{"Имя": filename, "ДвоичныеДанные": encoded}],
+        "Вложение": attachments,
     }
     if document.doc_type == "ETRN":
         doc_params["Грузоотправитель"] = party_of(client_row)
@@ -321,6 +602,10 @@ def update_document_in_saby(
             "last_sync_at": utcnow().isoformat(),
         }
     )
+    if result.get("Номер"):
+        saby_info["number"] = str(result["Номер"])
+    if result.get("Дата"):
+        saby_info["date"] = str(result["Дата"])
     payload["saby"] = saby_info
     draft_info = (
         dict(payload.get("saby_draft") or {})
@@ -409,6 +694,10 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
                 "last_sync_at": utcnow().isoformat(),
             }
         )
+        if result.get("Номер"):
+            saby_info["number"] = str(result["Номер"])
+        if result.get("Дата"):
+            saby_info["date"] = str(result["Дата"])
         payload["saby"] = saby_info
         payload["saby_unsynced"] = False
         document.payload = payload

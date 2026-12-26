@@ -15,6 +15,12 @@ def fake_saby(monkeypatch):
     counter = [0]
 
     def fake_call(token, method, params, use_mock=False):
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             counter[0] += 1
             return {

@@ -212,6 +212,17 @@ export async function sendTransportToSaby(
   return response.data
 }
 
+// Принудительно сохранить текущие поля заказа в черновик документа Saby
+// (кнопка «Сохранить» у черновика).
+export async function saveTransportDraft(
+  documentId: number,
+): Promise<TransportDocumentItem> {
+  const response = await client.post<TransportDocumentItem>(
+    `/transport-documents/${documentId}/save-draft`,
+  )
+  return response.data
+}
+
 // Неразрешённая ошибка синхронизации с Saby.
 export interface SyncErrorItem {
   id: number

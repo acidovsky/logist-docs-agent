@@ -4,6 +4,7 @@ import {
   documentSabyState,
   documentStatusLabel,
   documentStatusTone,
+  isDraftDocument,
 } from './TransportDocumentsPanel'
 
 function doc(partial: Partial<TransportDocumentItem>): TransportDocumentItem {
@@ -61,5 +62,21 @@ describe('статус транспортного документа по Saby',
       ),
     ).toBe('Завершено успешно')
     expect(documentStatusTone(doc({ status: 'corrected' }))).toBe('warm')
+  })
+
+  it('черновиком считается состояние Saby или локальный созданный документ', () => {
+    expect(
+      isDraftDocument(
+        doc({ status: 'sent_to_saby', saby_state: 'Документ редактируется' }),
+      ),
+    ).toBe(true)
+    expect(
+      isDraftDocument(doc({ status: 'sent_to_saby', saby_state: 'В обработке' })),
+    ).toBe(false)
+    expect(isDraftDocument(doc({ status: 'created' }))).toBe(true)
+    expect(
+      isDraftDocument(doc({ status: 'sent_to_saby', saby_doc_id: 'old' })),
+    ).toBe(true)
+    expect(isDraftDocument(doc({ status: 'corrected' }))).toBe(false)
   })
 })

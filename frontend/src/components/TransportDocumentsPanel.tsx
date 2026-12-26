@@ -13,6 +13,7 @@ import {
   getTransportDocuments,
   getTransportQr,
   parseSabySendError,
+  saveTransportDraft,
   sendTransportToSaby,
   syncDocumentsFromSaby,
   getSyncErrors,
@@ -86,6 +87,16 @@ export function documentStatusTone(doc: TransportDocumentItem): SabyStateTone {
   if (doc.status === 'sent_to_saby') return doc.saby_doc_id ? 'hot' : 'done'
   if (doc.status === 'created') return doc.saby_doc_id ? 'hot' : 'neutral'
   return 'neutral'
+}
+
+// Черновик: реальный черновик Saby («Документ редактируется»/«Черновик»)
+// либо локальный документ, ещё не принятый в Saby.
+export function isDraftDocument(doc: TransportDocumentItem): boolean {
+  const state = documentSabyState(doc)
+  if (state) return /редактир|черновик/i.test(state)
+  if (doc.status === 'created') return true
+  if (doc.status === 'sent_to_saby' && doc.saby_doc_id) return true
+  return false
 }
 
 function UnsyncedBadge({ doc }: { doc: TransportDocumentItem }) {
@@ -390,6 +401,42 @@ export default function TransportDocumentsPanel({
       if (parsed) {
         // Ошибка Saby показывается отдельным блоком «Ошибка Saby»
         // вместе с предупреждениями нашей проверки.
+        setError('')
+        setSendResult({
+          warnings: parsed.warnings,
+          sabyError: parsed,
+        })
+        setSyncFeedback('')
+        refresh()
+      } else {
+        setSendResult(null)
+        setError(getErrorMessage(err))
+      }
+      queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+    },
+  })
+
+  // Принудительное сохранение полей заказа в черновик Saby.
+  const saveDraftMutation = useMutation({
+    mutationFn: saveTransportDraft,
+    onMutate: () => {
+      setError('')
+      setSendResult(null)
+      setSyncFeedback('')
+    },
+    onSuccess: (data) => {
+      setError('')
+      const warnings = data.send_warnings ?? []
+      setSendResult(
+        warnings.length > 0 ? { warnings, sabyError: null } : null,
+      )
+      setSyncFeedback(data.send_message || 'Черновик сохранён в Saby.')
+      refresh()
+      queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+    },
+    onError: (err: unknown) => {
+      const parsed = parseSabySendError(getErrorDetail(err))
+      if (parsed) {
         setError('')
         setSendResult({
           warnings: parsed.warnings,
@@ -802,10 +849,10 @@ export default function TransportDocumentsPanel({
                             type="button"
                             disabled={syncMutation.isPending}
                             onClick={() => syncMutation.mutate([type])}
-                            title="Обновить из Saby: подтянуть документы контрагентов сделки"
+                            title="Загрузить из Saby: подтянуть документы контрагентов сделки"
                             className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-sm transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {syncMutation.isPending ? '⏳ Обновляем' : 'Обновить'}
+                            {syncMutation.isPending ? '⏳ Загружаем' : 'Загрузить'}
                           </button>
                         )}
                         {latest && (
@@ -834,7 +881,24 @@ export default function TransportDocumentsPanel({
                             Отправить в Saby
                           </button>
                         )}
-                        {latest && !readOnly && type !== 'EZZ' && (
+                        {latest &&
+                          !readOnly &&
+                          latest.saby_doc_id &&
+                          isDraftDocument(latest) && (
+                          <button
+                            type="button"
+                            disabled={saveDraftMutation.isPending}
+                            onClick={() => saveDraftMutation.mutate(latest.id)}
+                            title="Сохранить текущие поля заказа в черновик Saby"
+                            className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {saveDraftMutation.isPending ? '⏳ Сохраняем' : 'Сохранить'}
+                          </button>
+                        )}
+                        {latest &&
+                          !readOnly &&
+                          type !== 'EZZ' &&
+                          !isDraftDocument(latest) && (
                           <button
                             type="button"
                             disabled={correctMutation.isPending}
@@ -1452,16 +1516,28 @@ export default function TransportDocumentsPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 px-5 py-3">
+              {!readOnly && drawerDocument.saby_doc_id && (
+                <button
+                  type="button"
+                  disabled={refreshMutation.isPending}
+                  onClick={() => refreshMutation.mutate(drawerDocument.id)}
+                  className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  Обновить из Saby
+                </button>
+              )}
               {!readOnly &&
-                drawerDocument.status !== 'sent_to_saby' &&
-                drawerDocument.saby_doc_id && (
+                drawerDocument.saby_doc_id &&
+                isDraftDocument(drawerDocument) && (
                   <button
                     type="button"
-                    disabled={refreshMutation.isPending}
-                    onClick={() => refreshMutation.mutate(drawerDocument.id)}
-                    className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                    disabled={saveDraftMutation.isPending}
+                    onClick={() => saveDraftMutation.mutate(drawerDocument.id)}
+                    className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
-                    Обновить из Saby
+                    {saveDraftMutation.isPending
+                      ? '⏳ Сохраняем'
+                      : 'Сохранить в Saby'}
                   </button>
                 )}
               {!readOnly &&

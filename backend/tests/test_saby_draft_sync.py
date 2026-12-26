@@ -42,6 +42,12 @@ def fake_saby(monkeypatch):
 
     def fake_call(token, method, params, use_mock=False):
         calls.append((method, params))
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             return {
                 "Идентификатор": "saby-draft-1",
@@ -124,12 +130,87 @@ def test_field_change_marks_draft_unsynced(client, user_headers, fake_saby, db_s
     assert docs[0]["payload"]["cargo"]["наименование"] == "Мебель"
 
 
+def test_etrn_draft_gets_formalized_xml_with_cargo_and_driver(
+    client, user_headers, fake_saby
+):
+    deal = _deal_with_counterparty(client, user_headers)
+    _patch_field(client, user_headers, deal["id"], "cargo", "наименование", "Мебель")
+    _patch_field(client, user_headers, deal["id"], "cargo", "масса_брутто", "1.5")
+    _patch_field(client, user_headers, deal["id"], "cargo", "количество_мест", "8")
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "Водитель_фио",
+        "Баранов Андрей Алексеевич",
+    )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "Водитель_инн", "130801871139"
+    )
+    _patch_field(client, user_headers, deal["id"], "vehicles", "госномер", "А123ВС77")
+    _patch_field(client, user_headers, deal["id"], "route", "точка_загрузки", "Москва")
+    _patch_field(client, user_headers, deal["id"], "route", "точка_выгрузки", "Казань")
+    _patch_field(client, user_headers, deal["id"], "route", "дата_погрузки", "17.12.2026")
+
+    created = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    doc_id = created.json()["id"]
+    sent = client.post(
+        f"/api/transport-documents/{doc_id}/send-to-saby", headers=user_headers
+    )
+    assert sent.status_code == 200, sent.text
+
+    generate_call = next(
+        params for method, params in fake_saby if "СгенерироватьВложение" in method
+    )
+    substitution = generate_call["Документ"]["Вложение"]["Подстановка"]
+    inf_go = substitution["1110339"]["Файл"]["Документ"]["СодИнфГО"]
+    assert inf_go["СвГруз"]["ОпГруз"][0]["НаимГруз"] == "Мебель"
+    assert inf_go["СвГруз"]["ОпГруз"][0]["КолМестГр"] == "8"
+    assert inf_go["СвВодит"]["ФИО"] == {
+        "Фамилия": "Баранов",
+        "Имя": "Андрей",
+        "Отчество": "Алексеевич",
+    }
+    assert inf_go["СвВодит"]["ИННФЛ"] == "130801871139"
+    assert inf_go["СвТС"]["ТС"]["РегНомер"] == "А123ВС77"
+    assert inf_go["СвПогруз"]["ФАдресПогр"]["АдресИнф"]["АдрТекст"] == "Москва"
+    assert inf_go["СвГП"]["АдресДостГр"]["АдресИнф"]["АдрТекст"] == "Казань"
+
+    write_call = next(
+        params for method, params in fake_saby if "ЗаписатьДокумент" in method
+    )
+    attachment = write_call["Документ"]["Вложение"][0]
+    assert "Файл" in attachment and "ДвоичныеДанные" in attachment["Файл"]
+
+    # Принудительная кнопка «Сохранить»: тот же черновик обновляется по ID.
+    calls_before = len(fake_saby)
+    saved = client.post(
+        f"/api/transport-documents/{doc_id}/save-draft", headers=user_headers
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saby_unsynced"] is False
+    write_after = [
+        params
+        for method, params in fake_saby[calls_before:]
+        if "ЗаписатьДокумент" in method
+    ]
+    assert len(write_after) == 1
+    assert write_after[0]["Документ"]["Идентификатор"] == "saby-draft-1"
+
+
 def test_failed_draft_sync_keeps_badge_and_records_error(
     client, user_headers, monkeypatch, db_session
 ):
     calls = {"fail": False}
 
     def fake_call(token, method, params, use_mock=False):
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             if calls["fail"]:
                 raise RuntimeError("Ошибка Saby: сервис недоступен")

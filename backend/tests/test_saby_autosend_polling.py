@@ -14,6 +14,12 @@ def fake_saby_calls(monkeypatch):
 
     def fake_call(token, method, params, use_mock=False):
         calls.append(method)
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             return {
                 "Идентификатор": "fake-auto-1",
@@ -80,6 +86,7 @@ def test_cargo_sent_status_auto_sends_etrn(client, user_headers, fake_saby_calls
     )
     assert moved.status_code == 200, moved.text
     assert fake_saby_calls == [
+        "СБИС.СгенерироватьВложение",
         "СБИС.ЗаписатьДокумент",
         "СБИС.ПодготовитьДействие",
         "СБИС.ВыполнитьДействие",

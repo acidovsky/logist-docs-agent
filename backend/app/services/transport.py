@@ -705,6 +705,54 @@ def sync_dirty_saby_drafts(session: Session, deal_id: int) -> int:
     return processed
 
 
+def save_draft_to_saby(
+    session: Session,
+    document: TransportDocument,
+    author_user_id: Optional[int] = None,
+) -> TransportDocument:
+    """Принудительно сохранить текущие данные заказа в черновик Saby."""
+    if not document.saby_doc_id or not is_saby_draft_state(saby_state(document)):
+        raise ValueError("Документ не является черновиком Saby")
+    refresh_etrn_precheck(session, document.deal_id)
+    warnings = etrn_precheck_warnings(session, document) if document.doc_type == "ETRN" else []
+    from .saby_send import SabySendError, update_document_in_saby
+
+    try:
+        update_document_in_saby(session, document)
+    except SabySendError as exc:
+        text = str(exc) or "Saby вернул ошибку"
+        message = f"Не удалось сохранить черновик в Saby: {text}"
+        payload = dict(document.payload or {})
+        payload["saby_unsynced"] = True
+        payload["saby_sync_version"] = int(payload.get("saby_sync_version") or 0) + 1
+        document.payload = payload
+        session.add(document)
+        _saby_sync_error_upsert(session, document, message)
+        session.commit()
+        raise SabySendFailure(
+            message,
+            saby_message=text,
+            field_key="saby_sync",
+            field_label="Сохранение черновика в Saby",
+            warnings=warnings,
+        ) from exc
+
+    _resolve_saby_sync_errors(session, document.id)
+    label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+    record_event(
+        session,
+        document.deal_id,
+        event_type="saby_progress",
+        title=f"{label} — черновик сохранён в Saby",
+        description="Данные заказа обновлены в черновике Saby.",
+        transport_document_id=document.id,
+        author_user_id=author_user_id,
+    )
+    session.commit()
+    session.refresh(document)
+    return document
+
+
 def _saby_draft_sync_worker(deal_id: int) -> None:
     """Фоновый работник: ждёт небольшую задержку и сохраняет черновики."""
     from ..database import engine

@@ -18,6 +18,17 @@ def fake_saby_send(monkeypatch):
     def fake_call(token, method, params, use_mock=False):
         calls.append(method)
         params_seen.append(params)
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {
+                        "Файл": {
+                            "ДвоичныеДанные": "base64",
+                            "Имя": "ON_TRNACLGROT_test.xml",
+                        }
+                    }
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             return {
                 "Идентификатор": "fake-real-1",
@@ -132,6 +143,7 @@ def test_send_etrn_sends_draft_to_counterparty(
     assert sent.status_code == 200, sent.text
     assert sent.json()["status"] == "sent_to_saby"
     assert calls == [
+        "СБИС.СгенерироватьВложение",
         "СБИС.ЗаписатьДокумент",
         "СБИС.ПодготовитьДействие",
         "СБИС.ВыполнитьДействие",
@@ -176,6 +188,7 @@ def test_send_etrn_warnings_do_not_block_saby(client, user_headers, fake_saby_se
     assert sent.status_code == 200, sent.text
     assert sent.json()["status"] == "sent_to_saby"
     assert calls == [
+        "СБИС.СгенерироватьВложение",
         "СБИС.ЗаписатьДокумент",
         "СБИС.ПодготовитьДействие",
         "СБИС.ВыполнитьДействие",
@@ -210,6 +223,12 @@ def test_send_etrn_saby_error_is_structured(
     doc_id = created_doc.json()["id"]
 
     def failing_call(token, method, params, use_mock=False):
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             raise RuntimeError(
                 "Ошибка Saby при вызове метода СБИС.ЗаписатьДокумент: "
@@ -257,6 +276,12 @@ def test_send_etrn_draft_send_saby_error_is_structured(
     doc_id = created_doc.json()["id"]
 
     def failing_action(token, method, params, use_mock=False):
+        if "СгенерироватьВложение" in method:
+            return {
+                "Вложение": [
+                    {"Файл": {"ДвоичныеДанные": "base64", "Имя": "etrn.xml"}}
+                ]
+            }
         if "ЗаписатьДокумент" in method:
             return {
                 "Идентификатор": "fake-real-1",
