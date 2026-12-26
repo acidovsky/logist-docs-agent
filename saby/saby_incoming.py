@@ -37,52 +37,58 @@ def fetch_documents(
     token: str,
     date_from: str,
     date_to: str,
-    direction: str = "Входящий",
+    direction: str | tuple[str, ...] = "Входящий",
     document_types: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Собирает документы выбранных типов за период.
 
+    ``direction`` — одно направление или несколько (например, входящие и
+    исходящие: в исходящих лежат собственные черновики Saby).
+
     Возвращает нормализованные словари: идентификатор, тип, номер, дата,
-    состояние, контрагент и исходный ответ Saby.
+    состояние, направление, контрагент и исходный ответ Saby.
     """
     types = DOCUMENT_TYPES if document_types is None else document_types
+    directions = (direction,) if isinstance(direction, str) else tuple(direction)
     documents: list[dict[str, Any]] = []
 
     for code, type_name in types.items():
-        try:
-            result = call_saby_method(
-                token,
-                "СБИС.СписокДокументов",
-                {
-                    "Фильтр": {
-                        "Тип": code,
-                        "Направление": direction,
-                        "ДатаС": date_from,
-                        "ДатаПо": date_to,
-                    }
-                },
-                use_mock=False,
-            )
-        except SabyError:
-            # Если тип недоступен приложению, остальные типы всё равно собираем.
-            continue
+        for dir_name in directions:
+            try:
+                result = call_saby_method(
+                    token,
+                    "СБИС.СписокДокументов",
+                    {
+                        "Фильтр": {
+                            "Тип": code,
+                            "Направление": dir_name,
+                            "ДатаС": date_from,
+                            "ДатаПо": date_to,
+                        }
+                    },
+                    use_mock=False,
+                )
+            except SabyError:
+                # Если тип недоступен приложению, остальные типы всё равно собираем.
+                continue
 
-        found = result.get("Документ") or []
-        if isinstance(found, dict):
-            found = [found]
-        for raw in found:
-            documents.append(
-                {
-                    "id": raw.get("Идентификатор", ""),
-                    "type": code,
-                    "type_name": type_name,
-                    "number": raw.get("Номер", ""),
-                    "date": raw.get("Дата", ""),
-                    "state": (raw.get("Состояние") or {}).get("Название", ""),
-                    "party": party_from_document(raw),
-                    "raw": raw,
-                }
-            )
+            found = result.get("Документ") or []
+            if isinstance(found, dict):
+                found = [found]
+            for raw in found:
+                documents.append(
+                    {
+                        "id": raw.get("Идентификатор", ""),
+                        "type": code,
+                        "type_name": type_name,
+                        "number": raw.get("Номер", ""),
+                        "date": raw.get("Дата", ""),
+                        "state": (raw.get("Состояние") or {}).get("Название", ""),
+                        "direction": raw.get("Направление") or dir_name,
+                        "party": party_from_document(raw),
+                        "raw": raw,
+                    }
+                )
     return documents
 
 

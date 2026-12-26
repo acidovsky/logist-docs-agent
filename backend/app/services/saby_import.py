@@ -747,6 +747,7 @@ def _fetch_documents(
     date_from: str,
     date_to: str,
     type_code: str | None = None,
+    directions: tuple[str, ...] = ("Входящий",),
 ) -> list[dict[str, Any]]:
     """Собрать документы Saby (все типы или один) за период."""
     types = DOCUMENT_TYPES if type_code is None else {type_code: DOCUMENT_TYPES.get(type_code, type_code)}
@@ -754,6 +755,7 @@ def _fetch_documents(
         get_saby_token(use_mock=False),
         date_from,
         date_to,
+        direction=directions,
         document_types=types,
     )
 
@@ -761,9 +763,10 @@ def _fetch_documents(
 def _load_documents(
     period: tuple[str, str],
     type_code: str | None = None,
+    directions: tuple[str, ...] = ("Входящий",),
 ) -> list[dict[str, Any]]:
     """Загрузить и нормализовать документы Saby без кэша."""
-    docs = _fetch_documents(period[0], period[1], type_code)
+    docs = _fetch_documents(period[0], period[1], type_code, directions)
     items = []
     seen: set[str] = set()
     for doc in docs:
@@ -810,10 +813,12 @@ def list_documents(
         raise SabyError("Нет ключей Saby: заполните .saby.local.json")
 
     period = parse_period(date_from, date_to)
-    key = "documents|v2|" + "|".join(period) + "|" + (type_code or "*")
+    key = "documents|v3|" + "|".join(period) + "|" + (type_code or "*")
     return _cached(
         key,
-        lambda: _load_documents(period, type_code),
+        lambda: _load_documents(
+            period, type_code, directions=("Входящий", "Исходящий")
+        ),
         refresh,
         session,
     )
