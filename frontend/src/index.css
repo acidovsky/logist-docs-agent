@@ -185,7 +185,8 @@ html[data-theme='dark'] .bg-amber-100 {
 
 html[data-theme='dark'] .text-amber-600,
 html[data-theme='dark'] .text-amber-700,
-html[data-theme='dark'] .text-amber-800 {
+html[data-theme='dark'] .text-amber-800,
+html[data-theme='dark'] .text-amber-900 {
   color: var(--azw-warning-text);
 }
 
