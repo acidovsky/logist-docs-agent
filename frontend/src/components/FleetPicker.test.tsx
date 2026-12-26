@@ -77,4 +77,50 @@ describe('FleetPicker', () => {
     )
     expect(screen.getByText('пример')).toBeInTheDocument()
   })
+
+  it('показывает сначала подходящие, затем неподходящие и неполные по отдельному клику', () => {
+    const vehicles: FleetVehicle[] = [
+      vehicle({
+        plate: 'У111УУ 77',
+        label: 'У111УУ 77 · Тент',
+        requirement_warning: 'Нужен тент',
+      }),
+      vehicle({ plate: '', vin: '', brand: '', label: '' }),
+      vehicle({ plate: 'А100АА 77', label: 'А100АА 77 · ГАЗель', meets_requirement: true }),
+      vehicle({ plate: '', vin: '', brand: '', label: '' }),
+      vehicle({
+        plate: 'У222УУ 77',
+        label: 'У222УУ 77 · Бортовой',
+        requirement_warning: 'Нужен тент',
+      }),
+    ]
+    render(<FleetPicker vehicles={vehicles} onSelect={vi.fn()} />)
+
+    expect(screen.getByRole('button', { name: /А100АА/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /У111УУ/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /У222УУ/ })).not.toBeInTheDocument()
+    expect(screen.queryAllByRole('button', { name: /Машина без названия/ })).toHaveLength(0)
+
+    const unsuitableToggle = screen.getByRole('button', { name: /Неподходящие: 2/ })
+    const incompleteToggle = screen.getByRole('button', { name: /Неполные: 2/ })
+    expect(unsuitableToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(incompleteToggle).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(unsuitableToggle)
+    const firstUnsuitable = screen.getByRole('button', { name: /У111УУ/ })
+    const secondUnsuitable = screen.getByRole('button', { name: /У222УУ/ })
+    const suitableCard = screen.getByRole('button', { name: /А100АА/ })
+    expect(suitableCard.compareDocumentPosition(firstUnsuitable) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryAllByRole('button', { name: /Машина без названия/ })).toHaveLength(0)
+    expect(incompleteToggle).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(incompleteToggle)
+    const incompleteCards = screen.getAllByRole('button', { name: /Машина без названия/ })
+    expect(incompleteCards).toHaveLength(2)
+    expect(secondUnsuitable.compareDocumentPosition(incompleteCards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(unsuitableToggle)
+    expect(screen.queryByRole('button', { name: /У111УУ/ })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Машина без названия/ })).toHaveLength(2)
+  })
 })
