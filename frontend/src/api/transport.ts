@@ -95,6 +95,10 @@ export interface TransportDocumentItem {
   carrier_phone: string
   // QR приходит готовым из Saby; локально мы его не генерируем.
   saby_qr_url: string
+  // Реальное состояние документа в Saby (например, «Документ редактируется»)
+  // и признак того, что локальные правки ещё не сохранены в черновике Saby.
+  saby_state?: string
+  saby_unsynced?: boolean
   payload: Record<string, unknown>
   // Предупреждения нашей проверки при отправке (не блокируют Saby).
   send_warnings?: SendWarningItem[]

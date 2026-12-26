@@ -657,6 +657,9 @@ class TransportDocumentRead(BaseModel):
     carrier_name: str = ""
     carrier_phone: str = ""
     saby_qr_url: str = ""
+    # Реальное состояние документа в Saby и признак несохранённых изменений.
+    saby_state: str = ""
+    saby_unsynced: bool = False
     payload: dict = {}
     # Предупреждения нашей проверки при отправке (не блокируют Saby).
     send_warnings: list[SendWarningRead] = []

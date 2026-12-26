@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from sqlmodel import Session
 
-from ..models import Deal, TransportDocument
+from ..models import Deal, TransportDocument, utcnow
 from ..transport_documents import TRANSPORT_DOC_LABELS
 from . import saby_import, transport
 
@@ -216,16 +216,20 @@ def etrn_precheck_warnings(
     return warnings
 
 
-def send_document_to_saby(session: Session, document: TransportDocument) -> dict[str, Any]:
-    """Создать документ в Saby и (для ЭТрН) попытаться отправить черновик.
+def _state_from_saby_result(result: dict[str, Any]) -> str:
+    """Название состояния документа из ответа Saby, если оно там есть."""
+    state = result.get("Состояние")
+    if isinstance(state, dict):
+        name = str(state.get("Название") or "").strip()
+        if name:
+            return name
+    return ""
 
-    Возвращает {"created_id", "link", "sent", "message", "saby_error"}. sent=True
-    только когда Saby подтвердил отправку черновика (ЭТрН). В остальных случаях
-    документ создан в Saby черновиком: его подписывают/отправляют в Saby,
-    а статус к нам возвращается кнопкой обновления.
-    """
-    if not saby_import.has_real_credentials():
-        raise SabySendError("Нет ключей Saby: заполните .saby.local.json")
+
+def _document_write_request(
+    session: Session, document: TransportDocument
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Параметры СБИС.ЗаписатьДокумент для документа заказа и получатель."""
     spec = DOC_SPECS.get(document.doc_type)
     if spec is None:
         raise SabySendError(f"Неподдерживаемый тип документа: {document.doc_type}")
@@ -257,24 +261,123 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
             "заполните реквизиты контрагента в заказе"
         )
 
+    filename, encoded = _summary_attachment(session, document)
+    doc_params: dict[str, Any] = {
+        "Тип": saby_type,
+        "Регламент": {"Название": regulation_name},
+        "Контрагент": party_of(recipient_row),
+        "Вложение": [{"Имя": filename, "ДвоичныеДанные": encoded}],
+    }
+    if document.doc_type == "ETRN":
+        doc_params["Грузоотправитель"] = party_of(client_row)
+        doc_params["ТранспортнаяКомпания"] = party_of(carrier_row or recipient_row)
+        doc_params["Грузополучатель"] = party_of(client_row)
+    return doc_params, party_of(recipient_row)
+
+
+def update_document_in_saby(
+    session: Session, document: TransportDocument
+) -> dict[str, Any]:
+    """Обновить существующий черновик Saby данными заказа.
+
+    Вызывается автоматически после правок полей/документов заказа. Новый
+    документ не создаётся и черновик повторно не отправляется: СБИС.ЗаписатьДокумент
+    перезаписывает текущую редакцию по её Идентификатору.
+    """
+    if not saby_import.has_real_credentials():
+        raise SabySendError("Нет ключей Saby: заполните .saby.local.json")
+    if not document.saby_doc_id:
+        raise SabySendError("У документа нет Saby ID — обновлять нечего")
+
+    doc_params, _recipient_party = _document_write_request(session, document)
+    doc_params["Идентификатор"] = document.saby_doc_id
+    result = _call_saby("СБИС.ЗаписатьДокумент", {"Документ": doc_params})
+
+    payload = dict(document.payload or {})
+    saby_info = (
+        dict(payload.get("saby") or {})
+        if isinstance(payload.get("saby"), dict)
+        else {}
+    )
+    state = (
+        _state_from_saby_result(result)
+        or str(saby_info.get("state") or "").strip()
+        or "Документ редактируется"
+    )
+    link = str(
+        result.get("СсылкаДляНашаОрганизация")
+        or (
+            payload.get("saby_draft", {}).get("link")
+            if isinstance(payload.get("saby_draft"), dict)
+            else ""
+        )
+        or ""
+    )
+    saby_info.update(
+        {
+            "id": document.saby_doc_id,
+            "state": state,
+            "link": link,
+            "last_sync_at": utcnow().isoformat(),
+        }
+    )
+    payload["saby"] = saby_info
+    draft_info = (
+        dict(payload.get("saby_draft") or {})
+        if isinstance(payload.get("saby_draft"), dict)
+        else {}
+    )
+    draft_info.update(
+        {
+            "id": document.saby_doc_id,
+            "link": link,
+            "sent_mode": draft_info.get("sent_mode") or "draft",
+        }
+    )
+    payload["saby_draft"] = draft_info
+    payload["saby_unsynced"] = False
+    payload["saby_last_update"] = {
+        "ok": True,
+        "message": "Черновик обновлён в Saby.",
+        "saby_id": document.saby_doc_id,
+        "link": link,
+        "at": utcnow().isoformat(),
+    }
+    document.payload = payload
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    return {
+        "ok": True,
+        "state": state,
+        "link": link,
+        "message": "Черновик обновлён в Saby.",
+    }
+
+
+def send_document_to_saby(session: Session, document: TransportDocument) -> dict[str, Any]:
+    """Создать документ в Saby и (для ЭТрН) попытаться отправить черновик.
+
+    Возвращает {"created_id", "state", "link", "sent", "message", "saby_error"}.
+    sent=True только когда Saby подтвердил отправку черновика (ЭТрН). В остальных
+    случаях документ создан в Saby черновиком: его подписывают/отправляют в Saby,
+    а состояние подтягивается из Saby.
+    """
+    if not saby_import.has_real_credentials():
+        raise SabySendError("Нет ключей Saby: заполните .saby.local.json")
+
     payload = dict(document.payload or {})
     created_id = document.saby_doc_id or ""
     link = ""
     if payload.get("saby_draft") and isinstance(payload["saby_draft"], dict):
         link = str(payload["saby_draft"].get("link") or "")
+    state = ""
+    if isinstance(payload.get("saby"), dict):
+        state = str(payload["saby"].get("state") or "")
+
+    doc_params, recipient_party = _document_write_request(session, document)
 
     if not created_id:
-        filename, encoded = _summary_attachment(session, document)
-        doc_params: dict[str, Any] = {
-            "Тип": saby_type,
-            "Регламент": {"Название": regulation_name},
-            "Контрагент": party_of(recipient_row),
-            "Вложение": [{"Имя": filename, "ДвоичныеДанные": encoded}],
-        }
-        if document.doc_type == "ETRN":
-            doc_params["Грузоотправитель"] = party_of(client_row)
-            doc_params["ТранспортнаяКомпания"] = party_of(carrier_row or recipient_row)
-            doc_params["Грузополучатель"] = party_of(client_row)
         result = _call_saby("СБИС.ЗаписатьДокумент", {"Документ": doc_params})
         created_id = str(
             result.get("Идентификатор")
@@ -286,12 +389,28 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
                 f"Saby не вернул идентификатор документа: {list(result.keys())}"
             )
         link = str(result.get("СсылкаДляНашаОрганизация") or "")
+        state = _state_from_saby_result(result) or "Документ редактируется"
         document.saby_doc_id = created_id
         payload["saby_draft"] = {
             "id": created_id,
             "link": link,
             "sent_mode": "draft",
         }
+        saby_info = (
+            dict(payload.get("saby") or {})
+            if isinstance(payload.get("saby"), dict)
+            else {}
+        )
+        saby_info.update(
+            {
+                "id": created_id,
+                "state": state,
+                "link": link,
+                "last_sync_at": utcnow().isoformat(),
+            }
+        )
+        payload["saby"] = saby_info
+        payload["saby_unsynced"] = False
         document.payload = payload
         session.add(document)
         session.commit()
@@ -333,7 +452,7 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
             action: dict[str, Any] = {
                 "Название": "Отправить черновик",
                 "СледующийЭтап": [
-                    {"Исполнитель": {"Контрагент": party_of(recipient_row)}}
+                    {"Исполнитель": {"Контрагент": recipient_party}}
                 ],
             }
             if attachment_id:
@@ -365,6 +484,7 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
 
     return {
         "created_id": created_id,
+        "state": state,
         "link": link,
         "sent": sent,
         "draft_send_failed": draft_send_failed,

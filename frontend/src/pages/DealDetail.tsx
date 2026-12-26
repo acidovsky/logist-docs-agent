@@ -278,8 +278,10 @@ export default function DealDetail() {
     queryClient.invalidateQueries({ queryKey: ['checklist', id] })
     queryClient.invalidateQueries({ queryKey: ['deal', id] })
     queryClient.invalidateQueries({ queryKey: ['deals'] })
-    // Документы могли изменить поля — пересчитываем проверки/вопросы ЭТрН.
+    // Документы могли изменить поля — пересчитываем проверки/вопросы ЭТрН
+    // и документы (бейдж «Не сохранено в Saby» у черновиков).
     queryClient.invalidateQueries({ queryKey: ['sync-errors', id] })
+    queryClient.invalidateQueries({ queryKey: ['transport-documents', id] })
   }
 
   // Общая зона загрузки карточки: файлы сами распределяются по разделам.

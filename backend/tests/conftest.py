@@ -40,8 +40,11 @@ def auth_headers(email: str) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def fresh_db():
+def fresh_db(monkeypatch):
     """Чистая БД с посеянными ролями/статусами и двумя пользователями."""
+    # В тестах фоновое автообновление черновиков Saby выключаем: потоки
+    # ходили бы в реальную БД/Saby. Саму синхронизацию проверяем напрямую.
+    monkeypatch.setenv("SABY_DRAFT_AUTOSYNC", "0")
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:

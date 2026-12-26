@@ -659,6 +659,10 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
             document.status = "sent_to_saby"
         else:
             payload["sent_to_saby"] = True
+    if not transport_service.is_saby_draft_state(state):
+        # Документ уже не редактируемый черновик — подсветка несохранённых
+        # изменений больше не нужна.
+        payload["saby_unsynced"] = False
     document.payload = payload
     session.add(document)
 
@@ -718,29 +722,41 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
 
 
 def refresh_pending_documents(session: Session, limit: int = 10) -> int:
-    """Фоново обновить документы, ещё не принятые в Saby (ожидают подписания).
+    """Фоново обновить документы Saby, которые ещё не завершены.
 
-    Вызывается поллером раз в минуту: тянет свежий ход из Saby, новые
-    события пишутся в историю заказа, принятые помечаются sent_to_saby,
-    подтверждение ЭЗЗ перевозчиком может автоматически двинуть статус.
-    Ошибки по одному документу не прерывают остальные.
+    В ожидании считаются документы с saby_doc_id, состояние которых в Saby
+    не финальное (включая черновики «Документ редактируется» и записи без
+    сохранённого состояния). Вызывается поллером раз в минуту: тянет свежий
+    ход из Saby, новые события пишутся в историю заказа, принятые помечаются
+    sent_to_saby, подтверждение ЭЗЗ перевозчиком может автоматически двинуть
+    статус. Ошибки по одному документу не прерывают остальные.
     """
-    documents = session.exec(
+    candidates = session.exec(
         select(TransportDocument)
         .where(
             TransportDocument.saby_doc_id.is_not(None),
-            TransportDocument.status == "created",
+            TransportDocument.status != "corrected",
         )
-        .limit(limit)
+        .order_by(TransportDocument.updated_at)
     ).all()
-    for document in documents:
+    pending: list[TransportDocument] = []
+    for document in candidates:
+        payload = document.payload if isinstance(document.payload, dict) else {}
+        saby_info = payload.get("saby") if isinstance(payload.get("saby"), dict) else {}
+        state = str(saby_info.get("state") or "").strip()
+        if state and _saby_state_is_final(state):
+            continue
+        pending.append(document)
+        if len(pending) >= limit:
+            break
+    for document in pending:
         try:
             refresh_document_from_saby(session, document)
         except Exception:
             continue
     # Возвращаем, сколько документов было в ожидании: поллер по этому
     # решает, как часто просыпаться (нет ожидающих — реже).
-    return len(documents)
+    return len(pending)
 
 
 def _fetch_documents(

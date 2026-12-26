@@ -825,6 +825,8 @@ def pick_fleet_vehicle(
             payload={"vehicle": values, "requirement_warnings": warnings},
         )
         session.commit()
+        if changed:
+            transport_service.on_deal_changed(session, deal.id)
     return {
         "vehicles": list_fleet_vehicles(
             deal_id=deal.id, current_user=current_user, session=session

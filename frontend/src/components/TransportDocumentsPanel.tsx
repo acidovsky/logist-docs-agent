@@ -26,6 +26,11 @@ import {
   type TransportDocumentItem,
 } from '../api/transport'
 import { formatUploadedAt } from '../api/types'
+import {
+  sabyStateLabel,
+  sabyStateTone,
+  type SabyStateTone,
+} from './saby/sabyDocumentState'
 import JsonTree, { type JsonMark } from './JsonTree'
 
 interface TransportDocumentsPanelProps {
@@ -34,15 +39,65 @@ interface TransportDocumentsPanelProps {
   onOpenTab?: (tab: string) => void
 }
 
-// Статус электронного документа цветным бейджем.
-function statusBadge(status: string): string {
-  if (status === 'sent_to_saby') {
-    return 'rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800'
+const TONE_BADGE_CLASS: Record<SabyStateTone, string> = {
+  hot: 'rounded bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700',
+  warm: 'rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800',
+  progress: 'rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800',
+  almost: 'rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800',
+  done: 'rounded bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800',
+  neutral: 'rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700',
+}
+
+function statusBadge(tone: SabyStateTone): string {
+  return TONE_BADGE_CLASS[tone]
+}
+
+export function documentSabyState(doc: TransportDocumentItem): string {
+  const explicit = (doc.saby_state ?? '').trim()
+  if (explicit) return explicit
+  const payload = doc.payload as Record<string, unknown> | undefined
+  const saby = payload?.saby
+  if (saby && typeof saby === 'object' && !Array.isArray(saby)) {
+    const state = (saby as Record<string, unknown>).state
+    if (typeof state === 'string') return state.trim()
   }
-  if (status === 'corrected') {
-    return 'rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800'
+  return ''
+}
+
+// Статус документа соответствует реальному состоянию в Saby, а не
+// локальным «Создан/Отправлен». Без Saby ID документ — локальный черновик.
+export function documentStatusLabel(doc: TransportDocumentItem): string {
+  const state = documentSabyState(doc)
+  if (state) return sabyStateLabel(state)
+  if (doc.status === 'corrected') return TRANSPORT_STATUS_LABELS.corrected
+  if (doc.status === 'sent_to_saby') {
+    return doc.saby_doc_id ? 'Черновик' : TRANSPORT_STATUS_LABELS.sent_to_saby
   }
-  return 'rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700'
+  if (doc.status === 'created') {
+    return doc.saby_doc_id ? 'Черновик' : 'Черновик (не отправлен)'
+  }
+  return TRANSPORT_STATUS_LABELS[doc.status] ?? doc.status
+}
+
+export function documentStatusTone(doc: TransportDocumentItem): SabyStateTone {
+  const state = documentSabyState(doc)
+  if (state) return sabyStateTone(state)
+  if (doc.status === 'corrected') return 'warm'
+  if (doc.status === 'sent_to_saby') return doc.saby_doc_id ? 'hot' : 'done'
+  if (doc.status === 'created') return doc.saby_doc_id ? 'hot' : 'neutral'
+  return 'neutral'
+}
+
+function UnsyncedBadge({ doc }: { doc: TransportDocumentItem }) {
+  if (!doc.saby_unsynced) return null
+  return (
+    <span
+      className="ml-1 rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+      title="Изменения в заказе ещё не сохранены в черновике Saby — обновление идёт автоматически"
+    >
+      Не сохранено в Saby
+    </span>
+  )
 }
 
 // Длинный технический хвост сообщения (URL, JSON) прячем под спойлер:
@@ -414,6 +469,17 @@ export default function TransportDocumentsPanel({
 
   const requiredTypes = scenarioQuery.data?.required_types ?? []
   const documents = documentsQuery.data ?? []
+  // Пока фоновая синхронизация не сохранила правки в черновик Saby,
+  // перечитываем документы, чтобы бейдж «Не сохранено в Saby» исчез сам.
+  const hasUnsyncedDrafts = documents.some((doc) => doc.saby_unsynced)
+  useEffect(() => {
+    if (!hasUnsyncedDrafts) return
+    const timer = window.setInterval(() => {
+      queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [hasUnsyncedDrafts, dealId, queryClient])
   // Документ в правой панели: подготовленный JSON + QR и пометки ошибок.
   const drawerDocument =
     documents.find((doc) => doc.id === drawerDocId) ?? null
@@ -639,12 +705,22 @@ export default function TransportDocumentsPanel({
                               <button
                                 key={doc.id}
                                 type="button"
-                                title="Открыть документ справа"
+                                title={
+                                  doc.saby_unsynced
+                                    ? 'Открыть документ справа · есть изменения, не сохранённые в Saby'
+                                    : 'Открыть документ справа'
+                                }
                                 onClick={() => openDocument(doc)}
                                 className="min-h-9 max-w-full rounded-lg border-2 border-blue-300 bg-blue-50 px-2.5 py-1.5 text-left text-xs font-semibold text-blue-800 shadow-sm transition-colors hover:border-blue-600 hover:bg-blue-600 hover:text-white"
                               >
                                 №{doc.number || `doc-${doc.id}`}
                                 {docUnload ? ` · ${docUnload}` : ''}
+                                {doc.saby_unsynced && (
+                                  <span
+                                    aria-label="Не сохранено в Saby"
+                                    className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500 align-middle"
+                                  />
+                                )}
                               </button>
                             )
                           })}
@@ -653,11 +729,14 @@ export default function TransportDocumentsPanel({
                     </td>
                     <td className="px-3 py-2.5">
                       {latest ? (
-                        <span className={statusBadge(latest.status)}>
-                          {TRANSPORT_STATUS_LABELS[latest.status] ?? latest.status}
-                          {docsOfType.length > 1
-                            ? ` · ${docsOfType.length} шт.`
-                            : ''}
+                        <span className="flex flex-wrap items-center gap-1">
+                          <span className={statusBadge(documentStatusTone(latest))}>
+                            {documentStatusLabel(latest)}
+                            {docsOfType.length > 1
+                              ? ` · ${docsOfType.length} шт.`
+                              : ''}
+                          </span>
+                          <UnsyncedBadge doc={latest} />
                         </span>
                       ) : (
                         <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
@@ -947,11 +1026,11 @@ export default function TransportDocumentsPanel({
                                 key={doc.id}
                                 className="flex flex-wrap items-center gap-1.5"
                               >
-                                <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
+                                <span className={statusBadge(documentStatusTone(doc))}>
                                   ЭТрН №{doc.number || '—'} ·{' '}
-                                  {TRANSPORT_STATUS_LABELS[doc.status] ??
-                                    doc.status}
+                                  {documentStatusLabel(doc)}
                                 </span>
+                                <UnsyncedBadge doc={doc} />
                                 <button
                                   type="button"
                                   onClick={() => void handleQr(doc)}
@@ -1287,10 +1366,10 @@ export default function TransportDocumentsPanel({
                   </span>
                 </h2>
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  <span className={statusBadge(drawerDocument.status)}>
-                    {TRANSPORT_STATUS_LABELS[drawerDocument.status] ??
-                      drawerDocument.status}
+                  <span className={statusBadge(documentStatusTone(drawerDocument))}>
+                    {documentStatusLabel(drawerDocument)}
                   </span>
+                  <UnsyncedBadge doc={drawerDocument} />
                   {drawerDocument.saby_doc_id && (
                     <span className="text-xs text-slate-500">
                       Saby ID:{' '}

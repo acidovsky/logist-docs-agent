@@ -138,7 +138,8 @@ def patch_value(
             detail="Поле или строка не найдены",
         )
     new_value = (payload.value or "").strip()
-    if new_value != old_value.strip():
+    changed = new_value != old_value.strip()
+    if changed:
         activity.log_activity(
             session, deal_id, current_user,
             title=(
@@ -154,8 +155,9 @@ def patch_value(
             },
         )
         session.commit()
-    # Закончили редактирование поля — сразу пересчитываем проверки ЭТрН.
-    transport.refresh_etrn_precheck(session, deal_id)
+    # Закончили редактирование поля — пересчитываем проверки ЭТрН и
+    # помечаем черновики Saby к фоновому обновлению (если значение изменилось).
+    transport.on_deal_changed(session, deal_id, mark_dirty=changed)
     return _response(deal_id, session)
 
 
@@ -180,7 +182,7 @@ def create_row(
         payload={"tab": payload.tab},
     )
     session.commit()
-    transport.refresh_etrn_precheck(session, deal_id)
+    transport.on_deal_changed(session, deal_id)
     return _response(deal_id, session)
 
 
@@ -208,5 +210,5 @@ def delete_row(
         payload={"tab": tab},
     )
     session.commit()
-    transport.refresh_etrn_precheck(session, deal_id)
+    transport.on_deal_changed(session, deal_id)
     return _response(deal_id, session)

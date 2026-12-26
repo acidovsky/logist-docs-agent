@@ -242,8 +242,9 @@ def upload_documents(
         )
     if created:
         session.commit()
-        # Документы могли заполнить поля — пересчитываем проверки ЭТрН.
-        transport.refresh_etrn_precheck(session, deal.id)
+        # Документы могли заполнить поля — пересчитываем проверки ЭТрН
+        # и помечаем черновики Saby к фоновому обновлению.
+        transport.on_deal_changed(session, deal.id)
 
     return created
 
@@ -512,7 +513,7 @@ def update_document_tab(
             logger.exception(
                 "Не удалось извлечь поля из документа %s при переносе", document.id
             )
-        transport.refresh_etrn_precheck(session, document.deal_id)
+        transport.on_deal_changed(session, document.deal_id)
 
     new_label = _section_label(tab_key)
     if old_label != new_label:

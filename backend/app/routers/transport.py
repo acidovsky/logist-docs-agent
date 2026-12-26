@@ -39,6 +39,19 @@ def _document(document_id: int, user: User, session: Session, *, edit: bool = Fa
     return document
 
 
+def _document_read(document: TransportDocument) -> TransportDocumentRead:
+    """Ответ документа с состоянием Saby и признаком несохранённых изменений."""
+    payload = document.payload if isinstance(document.payload, dict) else {}
+    saby_info = payload.get("saby") if isinstance(payload.get("saby"), dict) else {}
+    response = TransportDocumentRead.model_validate(document)
+    return response.model_copy(
+        update={
+            "saby_state": str(saby_info.get("state") or ""),
+            "saby_unsynced": bool(payload.get("saby_unsynced")),
+        }
+    )
+
+
 @router.get("/deals/{deal_id}/scenario", response_model=ScenarioRead)
 def get_scenario(
     deal_id: int,
@@ -93,6 +106,7 @@ def create_route_point(
         description=payload.address or "—",
     )
     session.commit()
+    transport.on_deal_changed(session, deal_id)
     session.refresh(point)
     return point
 
@@ -117,6 +131,7 @@ def delete_route_point(
         description=address,
     )
     session.commit()
+    transport.on_deal_changed(session, deal_id)
     return {"ok": True}
 
 
@@ -128,15 +143,14 @@ def list_transport_documents(
     deal_id: int,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> list[TransportDocument]:
+) -> list[TransportDocumentRead]:
     _deal(deal_id, current_user, session)
-    return list(
-        session.exec(
-            select(TransportDocument)
-            .where(TransportDocument.deal_id == deal_id)
-            .order_by(TransportDocument.created_at, TransportDocument.id)
-        ).all()
-    )
+    documents = session.exec(
+        select(TransportDocument)
+        .where(TransportDocument.deal_id == deal_id)
+        .order_by(TransportDocument.created_at, TransportDocument.id)
+    ).all()
+    return [_document_read(document) for document in documents]
 
 
 @router.post(
@@ -149,7 +163,7 @@ def create_transport_document(
     payload: TransportDocumentCreate,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> TransportDocument:
+) -> TransportDocumentRead:
     deal = _deal(deal_id, current_user, session, edit=True)
     document = transport.create_document(
         session,
@@ -167,7 +181,7 @@ def create_transport_document(
     )
     session.commit()
     session.refresh(document)
-    return document
+    return _document_read(document)
 
 
 @router.post("/deals/{deal_id}/transport-documents/sync-saby-expeditor")
@@ -257,7 +271,7 @@ def generate_etrn(
     deal_id: int,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> list[TransportDocument]:
+) -> list[TransportDocumentRead]:
     """ЭТрН отдельно на каждый пункт выгрузки, из заполненных полей."""
     deal = _deal(deal_id, current_user, session, edit=True)
     before_count = len(
@@ -277,7 +291,7 @@ def generate_etrn(
             description=f"Новых ЭТрН не создано (всего в заказе: {len(documents)}).",
         )
         session.commit()
-    return documents
+    return [_document_read(document) for document in documents]
 
 
 @router.post(
@@ -347,7 +361,7 @@ def send_to_saby(
     send_message = ""
     if isinstance(last_send, dict):
         send_message = str(last_send.get("message") or "")
-    response = TransportDocumentRead.model_validate(sent)
+    response = _document_read(sent)
     return response.model_copy(
         update={
             "send_warnings": [SendWarningRead(**warning) for warning in warnings],
@@ -486,6 +500,8 @@ def resolve_sync_conflict(
         ),
     )
     session.commit()
+    if applied_value is not None:
+        transport.on_deal_changed(session, deal.id)
     return {"resolved": True, "applied_value": applied_value}
 
 
@@ -518,14 +534,15 @@ def correct_document(
     document_id: int,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
-) -> TransportDocument:
+) -> TransportDocumentRead:
     document = _document(document_id, current_user, session, edit=True)
     try:
-        return transport.create_correction(
+        correction = transport.create_correction(
             session, document, author_user_id=current_user.id
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _document_read(correction)
 
 
 @router.get("/transport-documents/{document_id}/qr", response_model=TransportQrRead)

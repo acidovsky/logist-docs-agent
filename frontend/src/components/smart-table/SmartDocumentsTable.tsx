@@ -10,6 +10,7 @@ import {
   type VisibilityState,
 } from '@tanstack/react-table'
 import type { SabyDocumentItem } from '../../api/types'
+import { sabyStateLabel, sabyStateTone } from '../saby/sabyDocumentState'
 import { ColumnConfig } from './ColumnConfig'
 import { TableFiltersBar } from './TableFiltersBar'
 import {
@@ -35,43 +36,12 @@ interface SmartDocumentsTableProps {
 
 const columnHelper = createColumnHelper<SabyDocumentItem>()
 
-// Сокращаем длинные состояния, чтобы колонка оставалась компактной.
-const STATE_LABELS: Record<string, string> = {
-  'Выполнение завершено успешно': 'Завершено успешно',
-  'Документ редактируется': 'Черновик',
-}
-
-// Тона статусов: от «горячего» красного к зелёному завершению.
-type StateTone = 'hot' | 'warm' | 'progress' | 'almost' | 'done' | 'neutral'
-
-const STATE_TONES: Record<string, StateTone> = {
-  Заявка: 'hot',
-  Новый: 'hot',
-  Черновик: 'hot',
-  'Документ редактируется': 'hot',
-  Создан: 'hot',
-  'В пути': 'warm',
-  Отправлен: 'warm',
-  'На согласовании': 'warm',
-  'В обработке': 'progress',
-  Обрабатывается: 'progress',
-  'В работе': 'progress',
-  Доставлен: 'almost',
-  Подписан: 'almost',
-  Принят: 'almost',
-  'Выполнение завершено успешно': 'done',
-  'Завершено успешно': 'done',
-  Выполнен: 'done',
-}
-
 function formatState(value: unknown): string {
-  const text = String(value ?? '').trim()
-  return STATE_LABELS[text] ?? (text || '—')
+  return sabyStateLabel(String(value ?? ''))
 }
 
-function stateTone(value: unknown): StateTone {
-  const text = String(value ?? '').trim()
-  return STATE_TONES[text] ?? 'neutral'
+function stateTone(value: unknown): string {
+  return sabyStateTone(String(value ?? ''))
 }
 
 // Колонки таблицы документов Saby. Часть колонок скрыта по умолчанию —

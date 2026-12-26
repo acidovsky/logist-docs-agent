@@ -16,7 +16,7 @@ from ..schemas import (
     SabyImportRequest,
     SabyTypeRead,
 )
-from ..services import activity, deal_access, deal_fields, saby_import
+from ..services import activity, deal_access, deal_fields, saby_import, transport
 
 router = APIRouter(tags=["saby"])
 SabyError = saby_import.SabyError
@@ -94,6 +94,7 @@ def import_counterparties(
         payload={"inns": payload.inns, "changed": changed},
     )
     session.commit()
+    transport.on_deal_changed(session, deal_id)
 
     record = deal_fields.get_or_create(session, deal_id)
     return deal_fields.build_response(deal_id, record.rows)

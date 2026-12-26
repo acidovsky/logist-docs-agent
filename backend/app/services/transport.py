@@ -7,7 +7,10 @@ QR перевозчика мы не генерируем: его формиру�
 from __future__ import annotations
 
 import copy
+import os
 import re
+import threading
+import time
 from typing import Any, Optional
 
 from sqlmodel import Session, select
@@ -554,6 +557,195 @@ def refresh_etrn_precheck(session: Session, deal_id: int) -> None:
         session.commit()
 
 
+def saby_state(document: TransportDocument) -> str:
+    """Состояние документа в Saby из сохранённого снимка payload."""
+    payload = document.payload if isinstance(document.payload, dict) else {}
+    info = payload.get("saby")
+    if isinstance(info, dict):
+        return str(info.get("state") or "").strip()
+    return ""
+
+
+def is_saby_draft_state(state: object) -> bool:
+    """Состояние Saby означает редактируемый черновик."""
+    text = str(state or "").casefold()
+    return "редактир" in text or "черновик" in text
+
+
+def is_saby_draft(document: TransportDocument) -> bool:
+    """Документ существует в Saby и находится там в состоянии черновика."""
+    return bool(document.saby_doc_id) and is_saby_draft_state(saby_state(document))
+
+
+def mark_saby_drafts_dirty(session: Session, deal_id: int) -> list[int]:
+    """Пометить черновики Saby по заказу несохранёнными после правок.
+
+    Возвращает id документов, которые нужно обновить в Saby. Вызывающий
+    коммитит сессию (или это делает on_deal_changed).
+    """
+    documents = session.exec(
+        select(TransportDocument).where(TransportDocument.deal_id == deal_id)
+    ).all()
+    marked: list[int] = []
+    for document in documents:
+        if not is_saby_draft(document):
+            continue
+        payload = dict(document.payload or {})
+        payload["saby_unsynced"] = True
+        payload["saby_sync_version"] = int(payload.get("saby_sync_version") or 0) + 1
+        document.payload = payload
+        session.add(document)
+        marked.append(document.id)
+    return marked
+
+
+_draft_sync_lock = threading.Lock()
+_draft_sync_running: set[int] = set()
+_draft_sync_generation: dict[int, int] = {}
+
+
+def schedule_saby_draft_sync(deal_id: int) -> None:
+    """Запустить фоновое (с задержкой) обновление черновиков Saby по заказу."""
+    if os.environ.get("SABY_DRAFT_AUTOSYNC", "1") == "0":
+        return
+    with _draft_sync_lock:
+        _draft_sync_generation[deal_id] = _draft_sync_generation.get(deal_id, 0) + 1
+        if deal_id in _draft_sync_running:
+            return
+        _draft_sync_running.add(deal_id)
+    threading.Thread(
+        target=_saby_draft_sync_worker,
+        args=(deal_id,),
+        daemon=True,
+        name=f"saby-draft-sync-{deal_id}",
+    ).start()
+
+
+def _short_saby_error(exc: Exception) -> str:
+    """Короткий текст ошибки Saby для пункта вопросов/ошибок."""
+    try:
+        from .saby_send import _short_error
+
+        return _short_error(exc) or str(exc)
+    except Exception:
+        return str(exc)
+
+
+def _saby_sync_error_upsert(
+    session: Session, document: TransportDocument, message: str
+) -> None:
+    existing = session.exec(
+        select(SyncError).where(
+            SyncError.transport_document_id == document.id,
+            SyncError.field_key == "saby_sync",
+            SyncError.resolved_at.is_(None),
+        )
+    ).first()
+    if existing is not None:
+        existing.message = message
+        session.add(existing)
+        return
+    session.add(
+        SyncError(
+            deal_id=document.deal_id,
+            transport_document_id=document.id,
+            doc_type=document.doc_type,
+            field_key="saby_sync",
+            kind="error",
+            message=message,
+        )
+    )
+
+
+def _resolve_saby_sync_errors(session: Session, document_id: int) -> None:
+    errors = session.exec(
+        select(SyncError).where(
+            SyncError.transport_document_id == document_id,
+            SyncError.field_key == "saby_sync",
+            SyncError.resolved_at.is_(None),
+        )
+    ).all()
+    for error in errors:
+        error.resolved_at = utcnow()
+        session.add(error)
+
+
+def sync_dirty_saby_drafts(session: Session, deal_id: int) -> int:
+    """Обновить в Saby все помеченные несохранёнными черновики заказа.
+
+    Ошибка по одному документу не прерывает остальные: она попадает в
+    SyncError (field_key="saby_sync"), а флаг несохранённых изменений
+    остаётся до следующего успешного обновления.
+    """
+    from .saby_send import update_document_in_saby
+
+    documents = list(
+        session.exec(
+            select(TransportDocument).where(TransportDocument.deal_id == deal_id)
+        ).all()
+    )
+    processed = 0
+    for document in documents:
+        payload = document.payload if isinstance(document.payload, dict) else {}
+        if not payload.get("saby_unsynced") or not is_saby_draft(document):
+            continue
+        processed += 1
+        try:
+            update_document_in_saby(session, document)
+        except Exception as exc:  # noqa: BLE001 — ошибка Saby остаётся в вопросах
+            message = (
+                "Не удалось обновить черновик в Saby: "
+                f"{_short_saby_error(exc)}"
+            )
+            _saby_sync_error_upsert(session, document, message)
+            session.commit()
+            continue
+        _resolve_saby_sync_errors(session, document.id)
+        session.commit()
+    return processed
+
+
+def _saby_draft_sync_worker(deal_id: int) -> None:
+    """Фоновый работник: ждёт небольшую задержку и сохраняет черновики."""
+    from ..database import engine
+
+    try:
+        delay = float(os.environ.get("SABY_DRAFT_SYNC_DELAY_SECONDS", "2"))
+    except ValueError:
+        delay = 2.0
+    while True:
+        with _draft_sync_lock:
+            generation = _draft_sync_generation.get(deal_id, 0)
+        if delay > 0:
+            time.sleep(delay)
+        try:
+            with Session(engine) as session:
+                sync_dirty_saby_drafts(session, deal_id)
+        except Exception:  # noqa: BLE001 — фоновый поток не должен падать
+            pass
+        with _draft_sync_lock:
+            if _draft_sync_generation.get(deal_id, 0) == generation:
+                _draft_sync_running.discard(deal_id)
+                _draft_sync_generation.pop(deal_id, None)
+                return
+
+
+def on_deal_changed(
+    session: Session, deal_id: int, *, mark_dirty: bool = True
+) -> None:
+    """Заказ изменился (поля, водители, документы, маршрут).
+
+    Помечает черновики Saby несохранёнными, пересчитывает проверки ЭТрН и
+    запускает фоновое обновление этих черновиков в Saby.
+    """
+    marked = mark_saby_drafts_dirty(session, deal_id) if mark_dirty else []
+    if marked:
+        session.commit()
+    refresh_etrn_precheck(session, deal_id)
+    if marked:
+        schedule_saby_draft_sync(deal_id)
+
+
 def send_to_saby(
     session: Session,
     document: TransportDocument,
@@ -674,6 +866,8 @@ def send_to_saby(
         document.status = "sent_to_saby"
     else:
         payload["sent_to_saby"] = True
+    # После успешной записи в Saby локальные изменения считаются сохранёнными.
+    payload["saby_unsynced"] = False
     payload["saby_last_send"] = {
         "ok": True,
         "message": str(send_result.get("message") or "Документ отправлен в Saby."),

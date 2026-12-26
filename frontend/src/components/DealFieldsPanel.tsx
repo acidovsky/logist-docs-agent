@@ -642,8 +642,10 @@ export default function DealFieldsPanel({
     queryClient.setQueryData(['deal-fields', dealId], data)
     setError('')
     // Поля изменились — сразу перечитываем проверки/ошибки ЭТрН,
-    // чтобы старые вопросы не висели после заполнения поля.
+    // чтобы старые вопросы не висели после заполнения поля, и документы
+    // (у черновиков Saby появляется бейдж «Не сохранено в Saby»).
     queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+    queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
   }
 
   const patchMutation = useMutation({
@@ -670,6 +672,7 @@ export default function DealFieldsPanel({
       // Новые документы могут заполнить поля выбранного раздела.
       queryClient.invalidateQueries({ queryKey: ['deal-fields', dealId] })
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
       onRefresh?.()
     },
     onError: (mutationError: unknown) => setError(getErrorMessage(mutationError)),
