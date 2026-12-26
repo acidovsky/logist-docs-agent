@@ -3,6 +3,7 @@ import type { UseQueryResult } from '@tanstack/react-query'
 import { getErrorMessage } from '../../api/client'
 import { openSabyDocumentFile } from '../../api/deals'
 import type { SabyDocumentDetail } from '../../api/types'
+import { humanizeFieldKey } from './humanizeFieldKey'
 import './saby-document-detail.css'
 
 type JsonRecord = Record<string, unknown>
@@ -509,7 +510,7 @@ function DataFields({ data }: { data: JsonRecord }) {
         const wide = isRecord(value) || Array.isArray(value)
         return (
           <div key={key} className={wide ? 'sd-field sd-field--wide' : 'sd-field'}>
-            <dt className="sd-field__label">{key}</dt>
+            <dt className="sd-field__label">{humanizeFieldKey(key)}</dt>
             <dd className="sd-field__value">
               <ValueView value={value} label={key} />
             </dd>
