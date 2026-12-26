@@ -140,43 +140,16 @@ function DealTransportCell({
   )
 }
 
-// Следующее действие по статусу сделки.
-function nextStepFor(deal: Deal): { label: string; tab: string } | null {
-  switch (deal.status_code) {
-    case 'open':
-      return { label: 'Подобрать контрагента', tab: 'counterparties' }
-    case 'expeditor_docs':
-      return { label: 'ПЭ и ЭР', tab: 'counterparties' }
-    case 'carrier_invited':
-      return { label: 'Поехали', tab: 'drivers' }
-    case 'carrier_confirmed':
-      return { label: 'Маршрут', tab: 'route' }
-    case 'approved':
-      return { label: 'Груз', tab: 'cargo' }
-    case 'cargo_sent':
-      return { label: 'Отследить груз', tab: 'route' }
-    case 'unloading':
-      return { label: 'Приёмка груза', tab: 'cargo' }
-    case 'etrn_sent':
-      return { label: 'ЭТрН отправлен', tab: 'transportations' }
-    default:
-      return null
-  }
-}
-
-// Колонка «Следующий шаг»: контекстная кнопка и откат на статус назад.
-function DealNextStepCell({
+// Колонка «Статус»: текущий статус сделки и откат на предыдущий шаг.
+function DealStatusCell({
   deal,
   statuses,
-  onOpenTab,
   onRollback,
 }: {
   deal: Deal
   statuses: Status[]
-  onOpenTab: (tab: string) => void
   onRollback?: (deal: Deal, prev: Status) => void
 }) {
-  const step = nextStepFor(deal)
   const sorted = [...statuses].sort(
     (a, b) => a.sort_order - b.sort_order || a.id - b.id,
   )
@@ -185,8 +158,8 @@ function DealNextStepCell({
   const statusColor =
     deal.status_color || (deal.status === 'complete' ? '#16a34a' : '#f59e0b')
   const statusLabel = deal.status_name || getDealStatusLabel(deal.status)
-  if (!step && !prev) {
-    return (
+  return (
+    <div className="flex flex-col items-start gap-1">
       <span
         className="st-state-bar"
         style={{
@@ -194,38 +167,10 @@ function DealNextStepCell({
           backgroundColor: `${statusColor}1a`,
           color: statusColor,
         }}
+        title={statusLabel}
       >
         {statusLabel}
       </span>
-    )
-  }
-  return (
-    <div className="flex flex-col items-start gap-1">
-      {step && (
-        <button
-          type="button"
-          className="st-deal-nextstep group flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold shadow-sm transition-colors"
-          style={{
-            borderColor: statusColor,
-            backgroundColor: `${statusColor}26`,
-            color: statusColor,
-          }}
-          title={`${statusLabel}: ${step.label}`}
-          onClick={(event) => {
-            event.stopPropagation()
-            onOpenTab(step.tab)
-          }}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <span>{step.label}</span>
-          <span
-            aria-hidden="true"
-            className="text-base leading-none transition-transform group-hover:translate-x-0.5"
-          >
-            →
-          </span>
-        </button>
-      )}
       {prev && onRollback && (
         <button
           type="button"
@@ -403,12 +348,11 @@ function createColumns(
   return [
     columnHelper.display({
       id: 'next_step',
-      header: 'Статус · следующий шаг',
+      header: 'Статус',
       cell: (info) => (
-        <DealNextStepCell
+        <DealStatusCell
           deal={info.row.original}
           statuses={statuses}
-          onOpenTab={(tab) => onOpenTab(info.row.original.id, tab)}
           onRollback={onRollback}
         />
       ),
