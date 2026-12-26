@@ -20,7 +20,7 @@ from sqlmodel import Session
 
 from ..models import Deal, TransportDocument, utcnow
 from ..transport_documents import TRANSPORT_DOC_LABELS
-from . import saby_import, transport
+from . import etrn_reconcile, saby_import, transport
 
 # Локальный тип -> (тип документа Saby, название регламента).
 DOC_SPECS: dict[str, tuple[str, str]] = {
@@ -340,6 +340,21 @@ def _etrn_cargo(session: Session, deal_id: int) -> dict[str, Any]:
     return item
 
 
+def _split_vu(value: str) -> tuple[str, str]:
+    """«52 21 386478» / «5221 386478» → (серия, номер) для ЭТрН."""
+    groups = re.findall(r"\d+", value or "")
+    if not groups:
+        return "", ""
+    if len(groups) >= 3:
+        return " ".join(groups[:-1]), groups[-1]
+    if len(groups) == 2:
+        return groups[0], groups[1]
+    digits = groups[0]
+    if len(digits) > 6:
+        return digits[:-6], digits[-6:]
+    return "", digits
+
+
 def _etrn_driver(session: Session, deal_id: int) -> dict[str, Any] | None:
     rows = transport._tab_rows(session, deal_id, "drivers")
     if not rows:
@@ -352,6 +367,13 @@ def _etrn_driver(session: Session, deal_id: int) -> dict[str, Any] | None:
     inn = _digits(row.get("Водитель_инн", ""))
     if inn:
         driver["ИННФЛ"] = inn
+    vu_series, vu_number = _split_vu(row.get("ву_серия_номер", ""))
+    vu_date = (row.get("дата_выдачи_ву") or "").strip()
+    if vu_series and vu_number:
+        driver["СерВУ"] = vu_series
+        driver["НомВУ"] = vu_number
+        if vu_date:
+            driver["ДатаВыдВУ"] = _etrn_date(vu_date)
     return driver
 
 
@@ -606,6 +628,12 @@ def update_document_in_saby(
         saby_info["number"] = str(result["Номер"])
     if result.get("Дата"):
         saby_info["date"] = str(result["Дата"])
+    if document.doc_type == "ETRN":
+        etrn_fields = etrn_reconcile.etrn_fields_from_attachments(
+            doc_params.get("Вложение") or []
+        )
+        if etrn_fields:
+            saby_info["etrn_fields"] = etrn_fields
     payload["saby"] = saby_info
     draft_info = (
         dict(payload.get("saby_draft") or {})
@@ -698,6 +726,12 @@ def send_document_to_saby(session: Session, document: TransportDocument) -> dict
             saby_info["number"] = str(result["Номер"])
         if result.get("Дата"):
             saby_info["date"] = str(result["Дата"])
+        if document.doc_type == "ETRN":
+            etrn_fields = etrn_reconcile.etrn_fields_from_attachments(
+                doc_params.get("Вложение") or []
+            )
+            if etrn_fields:
+                saby_info["etrn_fields"] = etrn_fields
         payload["saby"] = saby_info
         payload["saby_unsynced"] = False
         document.payload = payload

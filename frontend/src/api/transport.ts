@@ -300,6 +300,30 @@ export async function refreshTransportDocument(
   return response.data
 }
 
+// Результат сверки поля заказа с данными ЭТрН в Saby.
+export interface EtrnFieldCheck {
+  tab: string
+  field_key: string
+  field_label: string
+  status: 'match' | 'mismatch' | 'missing'
+  local: string
+  etrn: string
+  message: string
+}
+
+export interface EtrnReconciliation {
+  fields: EtrnFieldCheck[]
+}
+
+export async function getEtrnReconciliation(
+  dealId: number,
+): Promise<EtrnReconciliation> {
+  const response = await client.get<EtrnReconciliation>(
+    `/deals/${dealId}/etrn-reconciliation`,
+  )
+  return response.data
+}
+
 // Разрешить конфликт с Saby по полю: оставить наше значение или принять из Saby.
 export async function resolveSyncConflict(
   dealId: number,

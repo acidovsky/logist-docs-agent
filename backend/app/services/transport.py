@@ -553,6 +553,13 @@ def refresh_etrn_precheck(session: Session, deal_id: int) -> None:
         )
         changed = True
 
+    from . import etrn_reconcile
+
+    _entries, discrepancies_changed = etrn_reconcile.reconcile_etrn_fields(
+        session, deal_id, persist=True
+    )
+    changed = changed or discrepancies_changed
+
     if changed:
         session.commit()
 

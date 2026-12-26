@@ -650,6 +650,17 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
     payload["saby"] = saby_info
     payload["saby_seen_events"] = seen
 
+    if document.doc_type == "ETRN":
+        try:
+            from . import etrn_reconcile
+
+            fresh_fields = etrn_reconcile.fetch_etrn_fields_from_detail(detail)
+            if fresh_fields:
+                saby_info["etrn_fields"] = fresh_fields
+                payload["saby"] = saby_info
+        except Exception:  # noqa: BLE001 — обновление карточки не должно падать
+            pass
+
     qr_url = _find_qr_url(raw)
     if qr_url:
         document.saby_qr_url = qr_url

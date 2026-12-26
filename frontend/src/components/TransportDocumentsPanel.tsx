@@ -196,6 +196,7 @@ function buildDocumentMarks(
     ) {
       continue
     }
+    if (issue.field_key.startsWith('etrn_discrepancy:')) continue
     const path = SYNC_FIELD_PATH[issue.field_key] ?? issue.field_key
     marks[path] = {
       kind: issue.kind === 'warning' ? 'warning' : 'error',
@@ -315,6 +316,7 @@ export default function TransportDocumentsPanel({
     queryClient.invalidateQueries({ queryKey: ['timeline-events', dealId] })
     queryClient.invalidateQueries({ queryKey: ['route-points', dealId] })
     queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+    queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', dealId] })
   }
 
   const createPointMutation = useMutation({
@@ -524,6 +526,7 @@ export default function TransportDocumentsPanel({
     const timer = window.setInterval(() => {
       queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', dealId] })
     }, 2000)
     return () => window.clearInterval(timer)
   }, [hasUnsyncedDrafts, dealId, queryClient])
@@ -594,7 +597,13 @@ export default function TransportDocumentsPanel({
       контрагент_инн: 'counterparties',
       контрагент_название: 'counterparties',
     }
-    const tab = tabByField[syncError.field_key]
+    const discrepancy = syncError.field_key.startsWith('etrn_discrepancy:')
+      ? (() => {
+          const [, tabKey = '', fieldKey = ''] = syncError.field_key.split(':')
+          return { tabKey, fieldKey }
+        })()
+      : null
+    const tab = discrepancy?.tabKey || tabByField[syncError.field_key]
     const linkedDoc = syncError.transport_document_id
       ? documents.find((doc) => doc.id === syncError.transport_document_id)
       : undefined
@@ -635,8 +644,9 @@ export default function TransportDocumentsPanel({
           className="min-w-0 flex-1 text-left"
         >
           <span className="block break-words text-xs font-semibold">
-            {TRANSPORT_DOC_LABELS[syncError.doc_type] ?? syncError.doc_type} ·{' '}
-            {syncError.field_key}
+            {discrepancy
+              ? `Расхождение с ЭТрН · ${discrepancy.fieldKey}`
+              : `${TRANSPORT_DOC_LABELS[syncError.doc_type] ?? syncError.doc_type} · ${syncError.field_key}`}
           </span>
           <span className="block break-words text-[11px] opacity-80">
             {humanSyncText(syncError.message)}

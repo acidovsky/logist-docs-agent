@@ -561,6 +561,23 @@ def resolve_sync_conflict(
     return {"resolved": True, "applied_value": applied_value}
 
 
+@router.get("/deals/{deal_id}/etrn-reconciliation")
+def get_etrn_reconciliation(
+    deal_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Сверка заполненных полей заказа с фактическими данными ЭТрН из Saby."""
+    _deal(deal_id, current_user, session)
+    transport.refresh_etrn_precheck(session, deal_id)
+    from ..services import etrn_reconcile
+
+    entries, _changed = etrn_reconcile.reconcile_etrn_fields(
+        session, deal_id, persist=False
+    )
+    return {"fields": entries}
+
+
 @router.get("/deals/{deal_id}/sync-errors", response_model=list[SyncErrorRead])
 def list_sync_errors(
     deal_id: int,

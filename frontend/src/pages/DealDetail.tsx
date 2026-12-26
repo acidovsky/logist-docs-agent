@@ -282,6 +282,7 @@ export default function DealDetail() {
     // и документы (бейдж «Не сохранено в Saby» у черновиков).
     queryClient.invalidateQueries({ queryKey: ['sync-errors', id] })
     queryClient.invalidateQueries({ queryKey: ['transport-documents', id] })
+    queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', id] })
   }
 
   // Общая зона загрузки карточки: файлы сами распределяются по разделам.

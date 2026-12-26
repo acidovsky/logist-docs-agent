@@ -144,6 +144,12 @@ def test_etrn_draft_gets_formalized_xml_with_cargo_and_driver(
     _patch_field(
         client, user_headers, deal["id"], "drivers", "Водитель_инн", "130801871139"
     )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "ву_серия_номер", "52 21 386478"
+    )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "дата_выдачи_ву", "04.12.2014"
+    )
     _patch_field(client, user_headers, deal["id"], "vehicles", "госномер", "А123ВС77")
     _patch_field(client, user_headers, deal["id"], "route", "точка_загрузки", "Москва")
     _patch_field(client, user_headers, deal["id"], "route", "точка_выгрузки", "Казань")
@@ -173,6 +179,9 @@ def test_etrn_draft_gets_formalized_xml_with_cargo_and_driver(
         "Отчество": "Алексеевич",
     }
     assert inf_go["СвВодит"]["ИННФЛ"] == "130801871139"
+    assert inf_go["СвВодит"]["СерВУ"] == "52 21"
+    assert inf_go["СвВодит"]["НомВУ"] == "386478"
+    assert inf_go["СвВодит"]["ДатаВыдВУ"] == "04.12.2014"
     assert inf_go["СвТС"]["ТС"]["РегНомер"] == "А123ВС77"
     assert inf_go["СвПогруз"]["ФАдресПогр"]["АдресИнф"]["АдрТекст"] == "Москва"
     assert inf_go["СвГП"]["АдресДостГр"]["АдресИнф"]["АдрТекст"] == "Казань"
@@ -197,6 +206,147 @@ def test_etrn_draft_gets_formalized_xml_with_cargo_and_driver(
     ]
     assert len(write_after) == 1
     assert write_after[0]["Документ"]["Идентификатор"] == "saby-draft-1"
+
+
+def test_etrn_reconciliation_reports_and_clears_discrepancies(
+    client, user_headers, db_session
+):
+    deal = _deal_with_counterparty(client, user_headers)
+    _patch_field(client, user_headers, deal["id"], "cargo", "наименование", "Мебель")
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "Водитель_фио",
+        "Баранов Андрей Алексеевич",
+    )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "Водитель_инн", "130801871139"
+    )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "ву_серия_номер", "52 21 386478"
+    )
+    _patch_field(
+        client, user_headers, deal["id"], "drivers", "дата_выдачи_ву", "04.12.2014"
+    )
+    created = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    doc_id = created.json()["id"]
+
+    from app.models import TransportDocument
+
+    doc = db_session.get(TransportDocument, doc_id)
+    doc.saby_doc_id = "saby-recon-1"
+    payload = dict(doc.payload or {})
+    payload["saby"] = {
+        "id": "saby-recon-1",
+        "state": "Документ редактируется",
+        "etrn_fields": {
+            "cargo.наименование": "Мебель",
+            "drivers.Водитель_фио": "Баранов Андрей Алексеевич",
+            "drivers.Водитель_инн": "130801871139",
+            "drivers.ву_серия_номер": "",
+            "counterparties.контрагент_название": "ООО Перевозчик",
+            "counterparties.контрагент_инн": "7701234567",
+        },
+    }
+    doc.payload = payload
+    db_session.add(doc)
+    db_session.commit()
+
+    result = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    )
+    assert result.status_code == 200, result.text
+    by_key = {
+        (item["tab"], item["field_key"]): item for item in result.json()["fields"]
+    }
+    assert by_key[("cargo", "наименование")]["status"] == "match"
+    assert by_key[("drivers", "Водитель_фио")]["status"] == "match"
+    assert by_key[("drivers", "Водитель_инн")]["status"] == "match"
+    assert by_key[("drivers", "ву_серия_номер")]["status"] == "missing"
+    assert by_key[("drivers", "дата_выдачи_ву")]["status"] == "missing"
+
+    errors = client.get(
+        f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
+    ).json()
+    discrepancy_keys = {
+        e["field_key"]
+        for e in errors
+        if e["field_key"].startswith("etrn_discrepancy:")
+    }
+    assert "etrn_discrepancy:drivers:ву_серия_номер" in discrepancy_keys
+    assert "etrn_discrepancy:cargo:наименование" not in discrepancy_keys
+
+    db_session.refresh(doc)
+    payload = dict(doc.payload or {})
+    payload["saby"] = {
+        **payload["saby"],
+        "etrn_fields": {
+            "cargo.наименование": "Мебель",
+            "drivers.Водитель_фио": "Баранов Андрей Алексеевич",
+            "drivers.Водитель_инн": "130801871139",
+            "drivers.ву_серия_номер": "52 21 386478",
+            "drivers.дата_выдачи_ву": "04.12.2014",
+            "counterparties.контрагент_название": "ООО Перевозчик",
+            "counterparties.контрагент_инн": "7701234567",
+        },
+    }
+    doc.payload = payload
+    db_session.add(doc)
+    db_session.commit()
+
+    result = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    )
+    by_key = {
+        (item["tab"], item["field_key"]): item
+        for item in result.json()["fields"]
+    }
+    assert by_key[("drivers", "ву_серия_номер")]["status"] == "match"
+    assert by_key[("drivers", "дата_выдачи_ву")]["status"] == "match"
+    errors = client.get(
+        f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
+    ).json()
+    remaining = [
+        (e["id"], e["field_key"], e["message"])
+        for e in errors
+        if e["field_key"].startswith("etrn_discrepancy:")
+    ]
+    assert not remaining, remaining
+
+
+def test_parse_etrn_xml_reads_cargo_driver_and_vehicle():
+    from app.services.etrn_reconcile import parse_etrn_xml
+
+    xml = """<?xml version="1.0" encoding="WINDOWS-1251"?>
+<Файл><Документ><СодИнфГО>
+  <СвГруз><ОпГруз НаимГруз="Мебель" КолМестГр="8" Объем="12">
+    <ПлМасГруз МасБрутЗнач="1.5"/><Габар ДлЗнач="2" ШирЗнач="1.5" ВысЗнач="1"/>
+  </ОпГруз></СвГруз>
+  <СвВодит ИННФЛ="130801871139" СерВУ="52 21" НомВУ="386478" ДатаВыдВУ="04.12.2014">
+    <Тлф>+7 (900) 000-00-00</Тлф>
+    <ФИО Фамилия="Баранов" Имя="Андрей" Отчество="Алексеевич"/>
+  </СвВодит>
+  <СвТС><ТС РегНомер="А123ВС77" НомерВИН="X123"><ПарТС Марка="ГАЗель" Тип="тент"/></ТС></СвТС>
+  <СвПогруз ФДатВрПриб="17.12.2026T09:00:00+03:00">
+    <ФАдресПогр><АдресИнф АдрТекст="Москва"/></ФАдресПогр>
+  </СвПогруз>
+  <СвГП><АдресДостГр><АдресИнф АдрТекст="Казань"/></АдресДостГр></СвГП>
+</СодИнфГО></Документ></Файл>"""
+    fields = parse_etrn_xml(xml.encode("cp1251"))
+    assert fields["cargo.наименование"] == "Мебель"
+    assert fields["cargo.количество_мест"] == "8"
+    assert fields["cargo.масса_брутто"] == "1.5"
+    assert fields["cargo.габариты"] == "2 × 1.5 × 1"
+    assert fields["drivers.Водитель_фио"] == "Баранов Андрей Алексеевич"
+    assert fields["drivers.ву_серия_номер"] == "52 21 386478"
+    assert fields["drivers.дата_выдачи_ву"] == "04.12.2014"
+    assert fields["vehicles.госномер"] == "А123ВС77"
+    assert fields["vehicles.тип_тс"] == "тент"
+    assert fields["route.точка_загрузки"] == "Москва"
+    assert fields["route.точка_выгрузки"] == "Казань"
+    assert fields["route.дата_погрузки"] == "17.12.2026"
 
 
 def test_failed_draft_sync_keeps_badge_and_records_error(

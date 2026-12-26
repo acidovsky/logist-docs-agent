@@ -23,7 +23,12 @@ import {
 } from '../api/types'
 import { FilesDrawerTab } from './FilesDrawer'
 import { getValidationSettings } from '../api/validation'
-import { getRoutePoints, getTransportDocuments } from '../api/transport'
+import {
+  getEtrnReconciliation,
+  getRoutePoints,
+  getTransportDocuments,
+  type EtrnFieldCheck,
+} from '../api/transport'
 import {
   fromDateInputValue,
   isDatePickerField,
@@ -529,6 +534,19 @@ export default function DealFieldsPanel({
     queryKey: ['transport-documents', dealId],
     queryFn: () => getTransportDocuments(dealId),
   })
+  const reconciliationQuery = useQuery({
+    queryKey: ['etrn-reconciliation', dealId],
+    queryFn: () => getEtrnReconciliation(dealId),
+  })
+  const reconByKey = new Map(
+    (reconciliationQuery.data?.fields ?? []).map((item) => [
+      `${item.tab}:${item.field_key}`,
+      item,
+    ]),
+  )
+  const discrepancyEntries = (reconciliationQuery.data?.fields ?? []).filter(
+    (item) => item.status !== 'match',
+  )
   // Вкладка хранится в адресе, чтобы из списка сделок можно было открыть нужный раздел.
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab')
@@ -536,6 +554,7 @@ export default function DealFieldsPanel({
   const [dragOverTab, setDragOverTab] = useState<string | null>(null)
   const [problemCursor, setProblemCursor] = useState<number | null>(null)
   const [problemsOpen, setProblemsOpen] = useState(false)
+  const [discrepanciesOpen, setDiscrepanciesOpen] = useState(false)
   const problemsRef = useRef<HTMLDivElement>(null)
   // Ярлычок ошибок: левый край прижат к левому краю экрана, ширина —
   // доля свободного поля слева (не шире 128px), на контент не залезает.
@@ -608,7 +627,7 @@ export default function DealFieldsPanel({
       window.removeEventListener('resize', update)
       document.documentElement.style.removeProperty('--qa-stack-bottom')
     }
-  }, [problemsOpen])
+  }, [problemsOpen, discrepanciesOpen, fieldsQuery.data, reconciliationQuery.data])
 
   // Раскрытый блок ошибок сворачивается обратно в значок при клике
   // в любое другое место экрана (или по Esc).
@@ -633,6 +652,27 @@ export default function DealFieldsPanel({
     }
   }, [problemsOpen])
 
+  useEffect(() => {
+    if (!discrepanciesOpen) return
+    function onPointerDown(event: MouseEvent): void {
+      if (
+        problemsRef.current &&
+        !problemsRef.current.contains(event.target as Node)
+      ) {
+        setDiscrepanciesOpen(false)
+      }
+    }
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') setDiscrepanciesOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [discrepanciesOpen])
+
   // При получении данных сервера обновляем черновики введённых значений.
   useEffect(() => {
     if (!fieldsQuery.data) return
@@ -655,6 +695,7 @@ export default function DealFieldsPanel({
     // (у черновиков Saby появляется бейдж «Не сохранено в Saby»).
     queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
+    queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', dealId] })
   }
 
   const patchMutation = useMutation({
@@ -682,6 +723,7 @@ export default function DealFieldsPanel({
       queryClient.invalidateQueries({ queryKey: ['deal-fields', dealId] })
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
       queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
+      queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', dealId] })
       onRefresh?.()
     },
     onError: (mutationError: unknown) => setError(getErrorMessage(mutationError)),
@@ -945,6 +987,24 @@ export default function DealFieldsPanel({
     }, 60)
   }
 
+  function goToReconField(entry: EtrnFieldCheck): void {
+    selectTab(entry.tab)
+    window.setTimeout(() => {
+      const fields = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-deal-field]'),
+      )
+      const el = fields.find((item) => {
+        const key = item.getAttribute('data-deal-field') || ''
+        return (
+          key.startsWith(`${entry.tab}:`) &&
+          key.endsWith(`:${entry.field_key}`)
+        )
+      })
+      el?.scrollIntoView({ block: 'center' })
+      el?.focus({ preventScroll: true })
+    }, 60)
+  }
+
   // Сохраняем поле по blur, если значение действительно изменилось.
   // Дату с запятой/слэшем вместо точки исправляем автоматически на месте.
   function commitField(rowId: string, field: FieldValue): void {
@@ -1057,11 +1117,12 @@ export default function DealFieldsPanel({
           по клику раскрывается, клик в другое место сворачивает обратно.
           В списке — просто кликабельный текст ошибки (подробности — в title),
           без полосок, шариков и прокруток. */}
-      {totalProblems > 0 && (
-        <div
-          ref={problemsRef}
-          className="fixed left-0 top-36 z-40"
-        >
+      <div
+        ref={problemsRef}
+        className="fixed left-0 top-36 z-40 flex flex-col items-start gap-2"
+      >
+        {totalProblems > 0 && (
+        <>
           {!problemsOpen && (
             <button
               type="button"
@@ -1180,8 +1241,107 @@ export default function DealFieldsPanel({
             </div>
           </div>
           )}
-        </div>
-      )}
+        </>
+        )}
+        {discrepancyEntries.length > 0 && (
+          <div>
+            {!discrepanciesOpen && (
+              <button
+                type="button"
+                onClick={() => setDiscrepanciesOpen(true)}
+                aria-label={`Расхождения с ЭТрН: ${discrepancyEntries.length}. Нажмите, чтобы открыть список`}
+                title={`Расхождения с ЭТрН (${discrepancyEntries.length}) — нажмите, чтобы открыть`}
+                style={{ width: problemsTabWidth }}
+                className="flex min-h-14 flex-col items-center justify-center gap-1 overflow-hidden rounded-l-none rounded-r-xl border-2 border-l-0 border-amber-600 bg-amber-500 px-2 py-1.5 text-white shadow-lg transition-[width] duration-200 hover:bg-amber-600"
+              >
+                <span className="flex items-center gap-1.5 leading-none">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-5 w-5 items-center justify-center rounded-full bg-white/30 text-sm font-black leading-none"
+                  >
+                    ≠
+                  </span>
+                  <span className="text-[22px] font-bold leading-none">
+                    {discrepancyEntries.length}
+                  </span>
+                </span>
+              </button>
+            )}
+            {discrepanciesOpen && (
+              <div className="flex max-w-[calc(100vw-1rem)] items-stretch overflow-hidden rounded-l-none rounded-r-2xl border-2 border-l-0 border-amber-500 bg-white shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => setDiscrepanciesOpen(false)}
+                  aria-label="Свернуть список расхождений"
+                  title="Свернуть список расхождений"
+                  className="flex w-16 shrink-0 flex-col items-center justify-center gap-1 bg-amber-500 text-white transition-colors hover:bg-amber-600"
+                >
+                  <span className="flex items-center gap-1.5 leading-none">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-5 w-5 items-center justify-center rounded-full bg-white/30 text-sm font-black leading-none"
+                    >
+                      ≠
+                    </span>
+                    <span className="text-[22px] font-bold leading-none">
+                      {discrepancyEntries.length}
+                    </span>
+                  </span>
+                </button>
+                <div className="min-w-0 p-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-3">
+                    <span className="text-sm font-semibold text-amber-900">
+                      Расхождения с ЭТрН
+                    </span>
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
+                      ≠ {discrepancyEntries.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDiscrepanciesOpen(false)}
+                      aria-label="Свернуть список расхождений"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-slate-300 text-sm leading-none text-slate-600 hover:bg-slate-100"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <ul className="max-h-[60vh] space-y-1 overflow-y-auto">
+                    {discrepancyEntries.map((entry) => (
+                      <li
+                        key={`${entry.tab}:${entry.field_key}`}
+                        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-amber-800"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[11px] font-black text-white"
+                        >
+                          ≠
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => goToReconField(entry)}
+                          title={entry.message}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <span className="block break-words text-xs font-semibold">
+                            {fieldsQuery.data?.tabs.find(
+                              (tab) => tab.key === entry.tab,
+                            )?.label ?? entry.tab}{' '}
+                            · {entry.field_label}
+                          </span>
+                          <span className="block break-words text-[11px] opacity-80">
+                            {entry.message}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="mt-4 space-y-4" role="tabpanel">
         {!tabReadOnly && (
@@ -1370,6 +1530,7 @@ export default function DealFieldsPanel({
                         requirementValues,
                       )
                     : null
+                const recon = reconByKey.get(`${currentTab.key}:${field.key}`)
                 const group = driverGroup(currentTab.key, field.key)
                 const firstInGroup =
                   group !== null &&
@@ -1387,6 +1548,26 @@ export default function DealFieldsPanel({
                       <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
                         {field.label}
                         <SourceBadge field={field} />
+                        {recon &&
+                          (recon.status === 'match' ? (
+                            <span
+                              role="img"
+                              aria-label={`${field.label}: совпадает с ЭТрН`}
+                              title="Совпадает с ЭТрН"
+                              className="shrink-0 text-sm font-bold leading-none text-emerald-600"
+                            >
+                              ✓
+                            </span>
+                          ) : (
+                            <span
+                              role="img"
+                              aria-label={`${field.label}: ${recon.message}`}
+                              title={recon.message}
+                              className="flex h-5 w-5 shrink-0 cursor-help items-center justify-center rounded-full bg-amber-500 text-xs font-black leading-none text-white"
+                            >
+                              ≠
+                            </span>
+                          ))}
                         {problem && (
                           <span className="group relative ml-auto shrink-0">
                             <span
