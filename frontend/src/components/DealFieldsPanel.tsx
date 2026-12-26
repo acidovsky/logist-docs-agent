@@ -114,11 +114,11 @@ function parseCapacityKg(value: string): number | null {
   return number < 200 ? number * 1000 : number
 }
 
-// Подсказка-требование у поля назначенного транспорта: если поле пустое —
-// показываем ярко, если заполнено не по требованию — предупреждением,
-// если совпадает — не показываем вовсе (null).
+// Пометка требования у поля назначенного транспорта всегда видна, если
+// в заявке есть требование: пустое поле — синяя, несоответствие — жёлтая,
+// совпадение — зелёная.
 type RequirementCaptionState = {
-  state: 'empty' | 'mismatch'
+  state: 'empty' | 'mismatch' | 'match'
   requiredValue: string
 }
 
@@ -140,21 +140,27 @@ function requirementCaptionState(
   const current = (value ?? '').trim()
   if (!current) return { state: 'empty', requiredValue: required }
   if (fieldKey === 'тип_тс' || fieldKey === 'тип') {
-    return normalizeBodyType(current) === normalizeBodyType(required)
-      ? null
-      : { state: 'mismatch', requiredValue: required }
+    return {
+      state:
+        normalizeBodyType(current) === normalizeBodyType(required)
+          ? 'match'
+          : 'mismatch',
+      requiredValue: required,
+    }
   }
   if (fieldKey === 'грузоподъемность') {
     const requiredKg = parseCapacityKg(required)
     const currentKg = parseCapacityKg(current)
     if (requiredKg !== null && currentKg !== null) {
-      return currentKg >= requiredKg
-        ? null
-        : { state: 'mismatch', requiredValue: required }
+      return {
+        state: currentKg >= requiredKg ? 'match' : 'mismatch',
+        requiredValue: required,
+      }
     }
-    return current === required
-      ? null
-      : { state: 'mismatch', requiredValue: required }
+    return {
+      state: current === required ? 'match' : 'mismatch',
+      requiredValue: required,
+    }
   }
   if (fieldKey === 'объем_кузова') {
     const requiredNum = Number(
@@ -164,17 +170,20 @@ function requirementCaptionState(
       (/\d+(?:[.,]\d+)?/.exec(current)?.[0] ?? '').replace(',', '.'),
     )
     if (requiredNum && currentNum) {
-      return currentNum >= requiredNum
-        ? null
-        : { state: 'mismatch', requiredValue: required }
+      return {
+        state: currentNum >= requiredNum ? 'match' : 'mismatch',
+        requiredValue: required,
+      }
     }
-    return current === required
-      ? null
-      : { state: 'mismatch', requiredValue: required }
+    return {
+      state: current === required ? 'match' : 'mismatch',
+      requiredValue: required,
+    }
   }
-  return current === required
-    ? null
-    : { state: 'mismatch', requiredValue: required }
+  return {
+    state: current === required ? 'match' : 'mismatch',
+    requiredValue: required,
+  }
 }
 
 type FieldProblem = {
@@ -1411,16 +1420,24 @@ export default function DealFieldsPanel({
                             className={`ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                               reqCaption.state === 'empty'
                                 ? 'bg-blue-600 text-white'
-                                : 'bg-amber-100 text-amber-800'
+                                : reqCaption.state === 'mismatch'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
                             }`}
                             title={
                               reqCaption.state === 'empty'
                                 ? 'Требование из заявки — поле пока не заполнено'
-                                : 'Заполнено не по требованию из заявки'
+                                : reqCaption.state === 'mismatch'
+                                  ? 'Заполнено не по требованию из заявки'
+                                  : 'Поле соответствует требованию из заявки'
                             }
                           >
                             <span>
-                              {reqCaption.state === 'mismatch' ? '⚠ ' : ''}
+                              {reqCaption.state === 'mismatch'
+                                ? '⚠ '
+                                : reqCaption.state === 'match'
+                                  ? '✓ '
+                                  : ''}
                               требование: {reqCaption.requiredValue}
                             </span>
                             {!tabReadOnly && (
@@ -1447,7 +1464,9 @@ export default function DealFieldsPanel({
                                 className={`-mr-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded disabled:cursor-not-allowed disabled:opacity-50 ${
                                   reqCaption.state === 'empty'
                                     ? 'bg-white/25 text-white hover:bg-white/40'
-                                    : 'bg-amber-200/70 text-amber-900 hover:bg-amber-300'
+                                    : reqCaption.state === 'mismatch'
+                                      ? 'bg-amber-200/70 text-amber-900 hover:bg-amber-300'
+                                      : 'bg-emerald-200/70 text-emerald-900 hover:bg-emerald-300'
                                 }`}
                               >
                                 <svg
