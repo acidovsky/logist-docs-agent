@@ -123,4 +123,21 @@ describe('FleetPicker', () => {
     expect(screen.queryByRole('button', { name: /У111УУ/ })).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /Машина без названия/ })).toHaveLength(2)
   })
+
+  it('неподходящие помечаются короткими минусами без бейджа «не соответствует»', () => {
+    const onSelect = vi.fn()
+    render(
+      <FleetPicker
+        vehicles={[
+          vehicle({ requirement_warning: 'тип кузова\nгрузоподъёмность' }),
+        ]}
+        onSelect={onSelect}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Неподходящие: 1/ }))
+
+    expect(screen.getByText('− тип кузова').className).toContain('text-xs')
+    expect(screen.getByText('− грузоподъёмность')).toBeInTheDocument()
+    expect(screen.queryByText(/не соответствует требованию/)).not.toBeInTheDocument()
+  })
 })

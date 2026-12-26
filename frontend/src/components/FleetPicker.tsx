@@ -119,12 +119,18 @@ export default function FleetPicker({
               </span>
             )}
             {vehicle.requirement_warning ? (
-              <span
-                className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800"
-                title={vehicle.requirement_warning}
-              >
-                ⚠ не соответствует требованию
-              </span>
+              vehicle.requirement_warning
+                .split('\n')
+                .map((line) => line.trim())
+                .filter(Boolean)
+                .map((line, index) => (
+                  <span
+                    key={`${line}-${index}`}
+                    className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                  >
+                    − {line}
+                  </span>
+                ))
             ) : (
               vehicle.meets_requirement && (
                 <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
@@ -133,14 +139,6 @@ export default function FleetPicker({
               )
             )}
           </span>
-          {vehicle.requirement_warning && (
-            <span
-              className="mt-1 block text-[11px] leading-snug text-amber-700"
-              title={vehicle.requirement_warning}
-            >
-              ⚠ {vehicle.requirement_warning.split('\n')[0]}
-            </span>
-          )}
         </button>
         {showRemove && (
           <button

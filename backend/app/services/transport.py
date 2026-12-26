@@ -151,7 +151,7 @@ def _format_kg(value: float) -> str:
 def vehicle_requirement_warnings(
     requirement: dict[str, str], vehicle: dict[str, str]
 ) -> list[str]:
-    """Предупреждения о несоответствии машины требованию заявки.
+    """Короткие названия параметров, по которым машина не подходит под требование.
 
     Пустое значение с любой стороны не считается несоответствием:
     сравнивать нечего. Предупреждения не блокируют назначение.
@@ -162,10 +162,7 @@ def vehicle_requirement_warnings(
     required_body = _normalize_body_type(required_body_raw)
     vehicle_body = _normalize_body_type(vehicle_body_raw)
     if required_body and vehicle_body and required_body != vehicle_body:
-        warnings.append(
-            f"Тип кузова не совпадает с требованием: нужно «{required_body_raw}», "
-            f"выбран «{vehicle_body_raw}»."
-        )
+        warnings.append("тип кузова")
     required_capacity = _parse_capacity_kg(requirement.get("грузоподъемность", ""))
     vehicle_capacity = _parse_capacity_kg(vehicle.get("грузоподъемность", ""))
     if (
@@ -173,11 +170,7 @@ def vehicle_requirement_warnings(
         and vehicle_capacity is not None
         and vehicle_capacity < required_capacity
     ):
-        warnings.append(
-            f"Грузоподъёмность ниже требуемой: нужно не менее "
-            f"{_format_kg(required_capacity)} кг, у выбранного транспорта — "
-            f"{_format_kg(vehicle_capacity)} кг."
-        )
+        warnings.append("грузоподъёмность")
     return warnings
 
 

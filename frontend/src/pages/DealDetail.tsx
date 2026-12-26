@@ -215,7 +215,9 @@ export default function DealDetail() {
       queryClient.invalidateQueries({ queryKey: ['deal', id] })
       queryClient.invalidateQueries({ queryKey: ['timeline-events', id] })
       setFleetError('')
-      setFleetWarning(data.warnings.join(' '))
+      setFleetWarning(
+        data.warnings.length ? `Не соответствует: ${data.warnings.join(', ')}` : '',
+      )
       setFleetMessage(
         `Машина «${vehicle.label || vehicle.plate || vehicle.vin}» добавлена в раздел «Транспорт».`,
       )
