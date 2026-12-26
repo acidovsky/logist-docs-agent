@@ -1408,7 +1408,7 @@ export default function DealFieldsPanel({
                         )}
                         {reqCaption && (
                           <span
-                            className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                            className={`ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold ${
                               reqCaption.state === 'empty'
                                 ? 'bg-blue-600 text-white'
                                 : 'bg-amber-100 text-amber-800'
@@ -1419,8 +1419,52 @@ export default function DealFieldsPanel({
                                 : 'Заполнено не по требованию из заявки'
                             }
                           >
-                            {reqCaption.state === 'mismatch' ? '⚠ ' : ''}
-                            требование: {reqCaption.requiredValue}
+                            <span>
+                              {reqCaption.state === 'mismatch' ? '⚠ ' : ''}
+                              требование: {reqCaption.requiredValue}
+                            </span>
+                            {!tabReadOnly && (
+                              <button
+                                type="button"
+                                aria-label={`Перенести значение требования «${reqCaption.requiredValue}» в поле «${field.label}»`}
+                                title="Перенести значение из требования в поле"
+                                disabled={patchMutation.isPending}
+                                onClick={(event) => {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  const value = reqCaption.requiredValue
+                                  setDrafts((previous) => ({
+                                    ...previous,
+                                    [inputId]: value,
+                                  }))
+                                  patchMutation.mutate({
+                                    tab: currentTab.key,
+                                    row_id: row.id,
+                                    field_key: field.key,
+                                    value,
+                                  })
+                                }}
+                                className={`-mr-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded disabled:cursor-not-allowed disabled:opacity-50 ${
+                                  reqCaption.state === 'empty'
+                                    ? 'bg-white/25 text-white hover:bg-white/40'
+                                    : 'bg-amber-200/70 text-amber-900 hover:bg-amber-300'
+                                }`}
+                              >
+                                <svg
+                                  viewBox="0 0 16 16"
+                                  className="h-3 w-3"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M12 3.5 4.5 11" />
+                                  <path d="M9.5 11H4.5V6" />
+                                </svg>
+                              </button>
+                            )}
                           </span>
                         )}
                       </span>
