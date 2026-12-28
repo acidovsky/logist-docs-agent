@@ -26,8 +26,12 @@ def fake_saby(monkeypatch):
     """Эмулируемый Saby: заявки/документы добавляются тестом по ходу шагов."""
     items_by_code: dict[str, list[dict]] = {}
 
-    def fake_load(period, code=None):
-        return list(items_by_code.get(code or "", []))
+    def fake_load(period, code=None, directions=("Входящий",)):
+        return [
+            item
+            for item in items_by_code.get(code or "", [])
+            if not item.get("direction") or item["direction"] in directions
+        ]
 
     monkeypatch.setattr(saby_import, "_load_documents", fake_load)
     monkeypatch.setattr(saby_import, "has_real_credentials", lambda: True)

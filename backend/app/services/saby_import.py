@@ -804,11 +804,19 @@ def _load_documents(
         party = doc.get("party") or {}
         raw = doc.get("raw") or {}
         regulation = raw.get("Регламент") or {}
+        regulation_name = (
+            regulation.get("Название", "") if isinstance(regulation, dict) else ""
+        )
+        type_name = doc.get("type_name", "")
+        # У ForwarderESD один тип Saby на два регламента — показываем
+        # конкретный документ: «Поручение экспедитору» или «Экспедиторская расписка».
+        if doc.get("type") == "ForwarderESD" and regulation_name:
+            type_name = regulation_name
         items.append(
             {
                 "id": doc_id,
                 "type": doc.get("type", ""),
-                "type_name": doc.get("type_name", ""),
+                "type_name": type_name,
                 "number": doc.get("number", ""),
                 "date": doc.get("date", ""),
                 "state": doc.get("state", ""),
@@ -817,7 +825,7 @@ def _load_documents(
                 "party_inn": party.get("inn", ""),
                 "party_kpp": party.get("kpp", ""),
                 "direction": doc.get("direction", ""),
-                "regulation": regulation.get("Название", "") if isinstance(regulation, dict) else "",
+                "regulation": regulation_name,
             }
         )
     items.sort(key=lambda item: (item["date"], item["type_name"]), reverse=True)
@@ -840,7 +848,7 @@ def list_documents(
         raise SabyError("Нет ключей Saby: заполните .saby.local.json")
 
     period = parse_period(date_from, date_to)
-    key = "documents|v3|" + "|".join(period) + "|" + (type_code or "*")
+    key = "documents|v4|" + "|".join(period) + "|" + (type_code or "*")
     return _cached(
         key,
         lambda: _load_documents(
@@ -882,10 +890,18 @@ def _load_document_detail(document_id: str) -> dict[str, Any]:
         use_mock=False,
     )
     party = (card.get("Контрагент") or {}).get("СвЮЛ") or (card.get("Контрагент") or {}).get("СвФЛ") or {}
+    type_code = card.get("Тип") or ""
+    type_name = DOCUMENT_TYPES.get(type_code, type_code)
+    regulation = card.get("Регламент") or {}
+    regulation_name = (
+        regulation.get("Название", "") if isinstance(regulation, dict) else ""
+    )
+    if type_code == "ForwarderESD" and regulation_name:
+        type_name = regulation_name
     return {
         "id": card.get("Идентификатор") or document_id,
-        "type": card.get("Тип") or "",
-        "type_name": DOCUMENT_TYPES.get(card.get("Тип") or "", card.get("Тип") or ""),
+        "type": type_code,
+        "type_name": type_name,
         "number": card.get("Номер") or "",
         "date": card.get("Дата") or "",
         "state": (card.get("Состояние") or {}).get("Название", ""),

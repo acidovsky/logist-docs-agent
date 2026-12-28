@@ -25,7 +25,9 @@ def fake_saby(monkeypatch):
         }
     ]
     monkeypatch.setattr(
-        saby_import, "_load_documents", lambda period, code=None: list(items)
+        saby_import,
+        "_load_documents",
+        lambda period, code=None, directions=("Входящий",): list(items),
     )
     monkeypatch.setattr(saby_import, "has_real_credentials", lambda: True)
     monkeypatch.setattr(saby_import, "get_saby_token", lambda use_mock=False: "tok")

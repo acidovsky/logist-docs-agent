@@ -135,6 +135,19 @@ def _summary_attachment(session: Session, document: TransportDocument) -> tuple[
         f"Груз: {(snapshot.get('cargo') or {}).get('наименование', '')}",
         f"Контрагенты: {', '.join(snapshot.get('counterparties') or [])}",
     ]
+    # Все записи всех разделов заказа (включая добавленные вручную вторую
+    # и третью), чтобы сводка не теряла дополнительные строки.
+    from ..field_schema import FIELD_TABS
+
+    for tab in FIELD_TABS:
+        for index, row in enumerate(transport._tab_rows(session, document.deal_id, tab["key"]), 1):
+            fields = [
+                f"{key}: {value}"
+                for key, value in sorted(row.items())
+                if key != "_row_id" and str(value or "").strip()
+            ]
+            if fields:
+                lines.append(f"{tab['label']} · запись {index}: " + "; ".join(fields))
     text = "\n".join(line for line in lines if line.strip())
     encoded = base64.b64encode(text.encode("cp1251", errors="replace")).decode()
     return f"{document.doc_type}_{number}.txt", encoded
@@ -319,9 +332,7 @@ def _etrn_unload_point(session: Session, document: TransportDocument) -> str:
     return addresses[0] if addresses else ""
 
 
-def _etrn_cargo(session: Session, deal_id: int) -> dict[str, Any]:
-    rows = transport._tab_rows(session, deal_id, "cargo")
-    row = rows[0] if rows else {}
+def _etrn_cargo_item(row: dict[str, str]) -> dict[str, Any]:
     item: dict[str, Any] = {
         "ВидТар": (row.get("вид_тары") or "").strip() or "00",
         "КолМестГр": (row.get("количество_мест") or "").strip() or "1",
@@ -340,6 +351,33 @@ def _etrn_cargo(session: Session, deal_id: int) -> dict[str, Any]:
     return item
 
 
+def _etrn_cargos(session: Session, deal_id: int) -> list[dict[str, Any]]:
+    """Все записи груза (ОпГруз допускает множественность в ЭТрН 5.01)."""
+    rows = transport._tab_rows(session, deal_id, "cargo")
+    if not rows:
+        return [_etrn_cargo_item({})]
+    return [_etrn_cargo_item(row) for row in rows]
+
+
+def _etrn_total(cargos: list[dict[str, Any]], key: str, mass: bool = False) -> str:
+    """Суммарное число мест или масса всех грузов для СвПогруз."""
+    values = []
+    for cargo in cargos:
+        raw = (
+            cargo["ПлМасГруз"]["МасБрутЗнач"] if mass else cargo["КолМестГр"]
+        )
+        try:
+            values.append(float(str(raw).replace(",", ".")))
+        except ValueError:
+            continue
+    if not values:
+        return "0" if mass else "1"
+    total = sum(values)
+    if total == int(total):
+        return str(int(total))
+    return f"{total:.6f}".rstrip("0").rstrip(".")
+
+
 def _split_vu(value: str) -> tuple[str, str]:
     """«52 21 386478» / «5221 386478» → (серия, номер) для ЭТрН."""
     groups = re.findall(r"\d+", value or "")
@@ -355,11 +393,7 @@ def _split_vu(value: str) -> tuple[str, str]:
     return "", digits
 
 
-def _etrn_driver(session: Session, deal_id: int) -> dict[str, Any] | None:
-    rows = transport._tab_rows(session, deal_id, "drivers")
-    if not rows:
-        return None
-    row = rows[0]
+def _etrn_driver_item(row: dict[str, str]) -> dict[str, Any]:
     driver: dict[str, Any] = {
         "Тлф": [{"value": (row.get("Водитель_телефон") or "").strip() or "-"}],
         "ФИО": _split_fio(row.get("Водитель_фио", "")),
@@ -377,13 +411,16 @@ def _etrn_driver(session: Session, deal_id: int) -> dict[str, Any] | None:
     return driver
 
 
-def _etrn_vehicle(session: Session, deal_id: int) -> dict[str, Any]:
-    rows = transport._tab_rows(session, deal_id, "vehicles")
-    row = rows[0] if rows else {}
-    ownership = (row.get("тип_владения") or "").casefold()
-    vehicle: dict[str, Any] = {
-        "ТипВлад": "2" if any(word in ownership for word in ("аренд", "лизинг")) else "1"
-    }
+def _etrn_drivers(session: Session, deal_id: int) -> list[dict[str, Any]]:
+    """Все записи водителей (СвВодит допускает множественность в ЭТрН 5.01)."""
+    return [
+        _etrn_driver_item(row)
+        for row in transport._tab_rows(session, deal_id, "drivers")
+    ]
+
+
+def _etrn_ts_params(row: dict[str, str]) -> dict[str, Any]:
+    vehicle: dict[str, Any] = {}
     plate = (row.get("госномер") or "").strip()
     vin = (row.get("вин") or "").strip()
     if plate:
@@ -401,7 +438,31 @@ def _etrn_vehicle(session: Session, deal_id: int) -> dict[str, Any]:
         park["Вместим"] = row["объем_кузова"].strip()
     if park:
         vehicle["ПарТС"] = park
-    return {"ТС": vehicle}
+    return vehicle
+
+
+def _is_trailer(row: dict[str, str]) -> bool:
+    text = " ".join(
+        str(row.get(key) or "").casefold()
+        for key in ("тип", "тип_тс", "марка")
+    )
+    return "прицеп" in text or "полуприцеп" in text
+
+
+def _etrn_vehicle(session: Session, deal_id: int) -> dict[str, Any]:
+    """СвТС: первое ТС, прицепы из дополнительных строк, остальное — в ИнфПол."""
+    rows = transport._tab_rows(session, deal_id, "vehicles")
+    row = rows[0] if rows else {}
+    ownership = (row.get("тип_владения") or "").casefold()
+    vehicle: dict[str, Any] = {
+        "ТипВлад": "2" if any(word in ownership for word in ("аренд", "лизинг")) else "1"
+    }
+    vehicle.update(_etrn_ts_params(row))
+    block: dict[str, Any] = {"ТС": vehicle}
+    trailers = [_etrn_ts_params(item) for item in rows[1:] if _is_trailer(item)]
+    if trailers:
+        block["Прицеп"] = trailers
+    return block
 
 
 def _etrn_substitution(session: Session, document: TransportDocument) -> dict[str, Any]:
@@ -411,7 +472,8 @@ def _etrn_substitution(session: Session, document: TransportDocument) -> dict[st
     carrier_row = _counterparty(rows, ("перевозчик",))
     recipient_row = carrier_row or client_row
 
-    cargo = _etrn_cargo(session, document.deal_id)
+    cargos = _etrn_cargos(session, document.deal_id)
+    cargo = cargos[0]
     route_rows = transport._tab_rows(session, document.deal_id, "route")
     route = route_rows[0] if route_rows else {}
     load_point = (route.get("точка_загрузки") or "").strip() or "-"
@@ -438,7 +500,7 @@ def _etrn_substitution(session: Session, document: TransportDocument) -> dict[st
                 "АдресИнф": {"АдрТекст": unload_point, "КодСтр": "643"}
             },
         },
-        "СвГруз": {"ОпГруз": [cargo]},
+        "СвГруз": {"ОпГруз": cargos},
         "УказГО": {
             "ЗапрПерегруз": "1",
             "УкНормПрвз": "Отсутствуют",
@@ -452,8 +514,8 @@ def _etrn_substitution(session: Session, document: TransportDocument) -> dict[st
         "СвТС": _etrn_vehicle(session, document.deal_id),
         "СвПогруз": {
             "ЗаявПогр": load_dt,
-            "КолМестПрием": cargo["КолМестГр"],
-            "МасБрутОтгр": cargo["ПлМасГруз"]["МасБрутЗнач"],
+            "КолМестПрием": _etrn_total(cargos, "КолМестГр"),
+            "МасБрутОтгр": _etrn_total(cargos, "МасБрутЗнач", mass=True),
             "МетОпрМасс": "01",
             "НалКоорТочВрЗаяв": "1",
             "НалКоорТочВрФПогр": "1",
@@ -474,9 +536,15 @@ def _etrn_substitution(session: Session, document: TransportDocument) -> dict[st
             "СовпГОВ": "1",
             "ИдентРекГО": inn_block,
         }
-    driver = _etrn_driver(session, document.deal_id)
-    if driver:
-        inf_go["СвВодит"] = driver
+    drivers = _etrn_drivers(session, document.deal_id)
+    if drivers:
+        inf_go["СвВодит"] = drivers
+    # Формат ЭТрН 5.01 допускает повтор только для водителей и грузов;
+    # все дополнительные записи и поля остальных разделов передаём в ИнфПол,
+    # чтобы в Saby попадали все строки заказа и сверка видела каждую из них.
+    inf_pol = etrn_reconcile.inf_pol_entries(session, document.deal_id)
+    if inf_pol:
+        inf_go["ИнфПол"] = inf_pol
     return {
         "1110339": {
             "Файл": {

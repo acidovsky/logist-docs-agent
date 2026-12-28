@@ -16,6 +16,8 @@ from saby_client import SabyError, call_saby_method
 DOCUMENT_TYPES: dict[str, str] = {
     "ConsignmentNote": "Транспортная накладная",
     "TransportOrder": "Заказ на перевозку",
+    "ForwarderESD": "Экспедиторские документы (ПЭ/ЭР)",
+    "Waybill": "Путевой лист",
     "ДокОтгрВх": "УПД входящий",
     "СчетВх": "Счёт входящий",
     "КоррВх": "Корректировка входящая",

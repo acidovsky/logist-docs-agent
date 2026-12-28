@@ -538,11 +538,18 @@ export default function DealFieldsPanel({
     queryKey: ['etrn-reconciliation', dealId],
     queryFn: () => getEtrnReconciliation(dealId),
   })
-  const reconByKey = new Map(
-    (reconciliationQuery.data?.fields ?? []).map((item) => [
-      `${item.tab}:${item.field_key}`,
-      item,
-    ]),
+  // Ключ по идентификатору строки: сверка проверяет каждую запись вкладки,
+  // а не только первую. Плоский ключ оставляем для совместимости со старым
+  // форматом ответа.
+  const reconByKey = new Map<string, EtrnFieldCheck>(
+    (reconciliationQuery.data?.fields ?? []).flatMap((item) => {
+      const keys = [`${item.tab}:${item.field_key}`]
+      if (item.row_id) keys.push(`${item.tab}:${item.row_id}:${item.field_key}`)
+      if (item.row_index !== undefined) {
+        keys.push(`${item.tab}#${item.row_index}:${item.field_key}`)
+      }
+      return keys.map((key) => [key, item] as const)
+    }),
   )
   const discrepancyEntries = (reconciliationQuery.data?.fields ?? []).filter(
     (item) => item.status !== 'match',
@@ -995,6 +1002,9 @@ export default function DealFieldsPanel({
       )
       const el = fields.find((item) => {
         const key = item.getAttribute('data-deal-field') || ''
+        if (entry.row_id) {
+          return key === `${entry.tab}:${entry.row_id}:${entry.field_key}`
+        }
         return (
           key.startsWith(`${entry.tab}:`) &&
           key.endsWith(`:${entry.field_key}`)
@@ -1530,7 +1540,12 @@ export default function DealFieldsPanel({
                         requirementValues,
                       )
                     : null
-                const recon = reconByKey.get(`${currentTab.key}:${field.key}`)
+                const recon =
+                  reconByKey.get(`${currentTab.key}:${row.id}:${field.key}`) ??
+                  reconByKey.get(`${currentTab.key}#${rowIndex}:${field.key}`) ??
+                  (rowIndex === 0
+                    ? reconByKey.get(`${currentTab.key}:${field.key}`)
+                    : undefined)
                 const group = driverGroup(currentTab.key, field.key)
                 const firstInGroup =
                   group !== null &&
@@ -1544,7 +1559,10 @@ export default function DealFieldsPanel({
                         {group}
                       </h4>
                     )}
-                    <label className="block">
+                    {/* Не <label>: клик по подписи, бейджам или пустому месту
+                        после поля не должен фокусировать ввод и показывать
+                        мигающий курсор вне самого поля. */}
+                    <div className="block">
                       <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
                         {field.label}
                         <SourceBadge field={field} />
@@ -1670,6 +1688,7 @@ export default function DealFieldsPanel({
                       </span>
                       {isDatePickerField(field.key) ? (
                         <input
+                          aria-label={field.label}
                           data-deal-field={`${currentTab.key}:${row.id}:${field.key}`}
                           type="date"
                           value={toDateInputValue(currentValue)}
@@ -1698,6 +1717,7 @@ export default function DealFieldsPanel({
                       ) : field.key === 'контрагент_оператор_эдо' ||
                         field.key === 'контрагент_роль' ? (
                         <select
+                          aria-label={field.label}
                           data-deal-field={`${currentTab.key}:${row.id}:${field.key}`}
                           value={currentValue}
                           disabled={tabReadOnly}
@@ -1745,6 +1765,7 @@ export default function DealFieldsPanel({
                         </select>
                       ) : (
                         <input
+                          aria-label={field.label}
                           data-deal-field={`${currentTab.key}:${row.id}:${field.key}`}
                           type="text"
                           value={currentValue}
@@ -1813,7 +1834,7 @@ export default function DealFieldsPanel({
                             })}
                           </span>
                         )}
-                    </label>
+                    </div>
                   </Fragment>
                 )
               })}

@@ -303,6 +303,8 @@ export async function refreshTransportDocument(
 // Результат сверки поля заказа с данными ЭТрН в Saby.
 export interface EtrnFieldCheck {
   tab: string
+  row_index?: number
+  row_id?: string
   field_key: string
   field_label: string
   status: 'match' | 'mismatch' | 'missing'

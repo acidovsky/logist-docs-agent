@@ -1060,7 +1060,17 @@ def sync_documents_from_saby(
             continue
         code, marker = spec
         if code not in items_by_code:
-            items_by_code[code] = saby_import._load_documents(period, code)
+            # ПЭ/ЭР бывают и входящими, и исходящими (зависит от того, кто
+            # экспедитор), поэтому запрашиваем оба направления. Остальные
+            # документы сделки приходят входящими.
+            directions = (
+                ("Входящий", "Исходящий")
+                if code == "ForwarderESD"
+                else ("Входящий",)
+            )
+            items_by_code[code] = saby_import._load_documents(
+                period, code, directions
+            )
         for item in items_by_code[code]:
             if marker in ("PE", "ER"):
                 if _expeditor_doc_type(item) != doc_type:

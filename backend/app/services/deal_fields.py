@@ -705,6 +705,14 @@ def _component_identity(identities: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _row_has_manual(row: dict[str, Any]) -> bool:
+    """Заполнялась ли строка вручную (в том числе добавленная пользователем)."""
+    return any(
+        isinstance(entry, dict) and entry.get("source") == "manual"
+        for entry in (row.get("values") or {}).values()
+    )
+
+
 def _manual_count(row: dict[str, Any]) -> int:
     """Сколько полей строки заполнено вручную."""
     return sum(
@@ -765,6 +773,10 @@ def _consolidate_entities(
         return rows
 
     identities = [identity_fn(row) for row in items]
+    # Строки, в которых пользователь вручную заполнил хотя бы одно поле,
+    # никогда не склеиваются: добавленная вторая запись не должна исчезать
+    # при автосохранении, даже если у неё совпало ФИО/ИНН/название с первой.
+    manual = [_row_has_manual(row) for row in items]
     parent = list(range(len(items)))
 
     def find(index: int) -> int:
@@ -786,6 +798,8 @@ def _consolidate_entities(
 
     for left in range(len(items)):
         for right in range(left + 1, len(items)):
+            if manual[left] or manual[right]:
+                continue
             if _same_entity(identities[left], identities[right]):
                 union(left, right)
 
@@ -806,6 +820,10 @@ def _consolidate_entities(
 
     if len(labeled_roots) == 1:
         labeled_root = labeled_roots[0]
+        manual_roots = {
+            root: any(manual[index] for index in indexes)
+            for root, indexes in grouped.items()
+        }
         orphans_by_type: dict[str, list[int]] = {}
         for root in orphan_roots:
             summary = summaries[root]
@@ -821,6 +839,8 @@ def _consolidate_entities(
             if len(roots) != 1:
                 continue
             orphan_root = roots[0]
+            if manual_roots.get(labeled_root) or manual_roots.get(orphan_root):
+                continue
             current = _component_identity(
                 [identities[index] for index in groups()[find(labeled_root)]]
             )

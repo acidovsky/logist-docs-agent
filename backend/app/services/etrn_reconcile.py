@@ -22,6 +22,67 @@ from ..models import SyncError, TransportDocument, utcnow
 
 DISCREPANCY_PREFIX = "etrn_discrepancy:"
 
+# Короткие коды вкладок для идентификаторов информационных полей XML ЭТрН
+# (Идентиф ограничен 50 символами). Используются и при записи, и при сверке.
+TAB_CODES: dict[str, str] = {
+    "transportations": "trn",
+    "counterparties": "cp",
+    "drivers": "drv",
+    "vehicle_requirements": "req",
+    "vehicles": "veh",
+    "cargo": "cgo",
+    "route": "rte",
+    "cost": "cst",
+    "events": "evt",
+}
+CODE_TO_TAB = {code: tab for tab, code in TAB_CODES.items()}
+INF_POL_PREFIX = "ДЗ:"
+
+
+def inf_pol_key(tab: str, index: int, field_key: str) -> str:
+    """Идентификатор информационного поля для записи вкладки/строки/поля."""
+    return f"{INF_POL_PREFIX}{TAB_CODES.get(tab, tab)}:{index}:{field_key}"
+
+
+def inf_pol_entries(session: Any, deal_id: int) -> list[dict[str, Any]]:
+    """Все заполненные поля всех строк заказа как ИнфПол XML титула Т1.
+
+    Формат ЭТрН 5.01 позволяет неограниченно повторять только водителей
+    (СвВодит) и описания груза (ОпГруз); ТС, маршрут, контрагенты и прочие
+    разделы в титуле единственны. Дополнительные записи передаются в
+    информационных полях, чтобы в Saby попадали все строки заказа, а сверка
+    могла сверить каждую из них.
+    """
+    from . import transport
+
+    entries: list[dict[str, Any]] = []
+    for tab, _code in TAB_CODES.items():
+        for index, row in enumerate(transport._tab_rows(session, deal_id, tab)):
+            for field_key, value in sorted(row.items()):
+                if field_key == "_row_id":
+                    continue
+                text = str(value or "").strip()
+                if not text:
+                    continue
+                entries.append(
+                    {
+                        "ТекстИнф": [
+                            {
+                                "Идентиф": inf_pol_key(tab, index, field_key),
+                                "Значение": text[:2000],
+                            }
+                        ]
+                    }
+                )
+    return entries
+
+
+def discrepancy_key(tab: str, field_key: str, row_index: int = 0) -> str:
+    """Ключ предупреждения о расхождении (для первой строки — без индекса)."""
+    if row_index > 0:
+        return f"{DISCREPANCY_PREFIX}{tab}#{row_index}:{field_key}"
+    return f"{DISCREPANCY_PREFIX}{tab}:{field_key}"
+
 # (вкладка, ключ поля, подпись, ключ в разобранных данных ЭТрН, тип сравнения)
 MAPPED_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("cargo", "наименование", "Наименование груза", "cargo.наименование", "text"),
@@ -51,6 +112,57 @@ MAPPED_FIELDS: list[tuple[str, str, str, str, str]] = [
     ("counterparties", "контрагент_инн", "Контрагент: ИНН", "counterparties.контрагент_инн", "digits"),
     ("counterparties", "контрагент_адрес", "Контрагент: адрес", "counterparties.контрагент_адрес", "text"),
     ("counterparties", "контрагент_телефон", "Контрагент: телефон", "counterparties.контрагент_телефон", "phone"),
+]
+
+# Дополняем явный список всеми остальными полями схемы: раз все записи
+# уходят в ИнфПол, сверять можно каждое заполненное поле заказа, а не только
+# поля титула Т1.
+from ..field_schema import FIELD_TABS, SYSTEM_FIELD, make_label
+
+_EXPLICIT_FIELDS = {
+    (tab, field_key): (label, etrn_key, kind)
+    for tab, field_key, label, etrn_key, kind in MAPPED_FIELDS
+}
+
+
+def _comparison_kind(field_key: str) -> str:
+    if "дата" in field_key or "время" in field_key:
+        return "date"
+    if "инн" in field_key:
+        return "digits"
+    if "телефон" in field_key:
+        return "phone"
+    if field_key == "ву_серия_номер":
+        return "vu"
+    if field_key == "госномер":
+        return "plate"
+    if any(
+        word in field_key
+        for word in (
+            "масса", "объем", "грузоподъемность", "количество", "сумма",
+            "широта", "долгота",
+        )
+    ):
+        return "number"
+    return "text"
+
+
+MAPPED_FIELDS = [
+    (
+        tab["key"],
+        field["key"],
+        *_EXPLICIT_FIELDS.get(
+            (tab["key"], field["key"]),
+            (
+                make_label(field["key"]),
+                f"{tab['key']}.{field['key']}",
+                _comparison_kind(field["key"]),
+            ),
+        ),
+    )
+    for tab in FIELD_TABS
+    for field in tab["fields"]
+    if field["key"] != SYSTEM_FIELD
 ]
 
 
@@ -114,8 +226,92 @@ def _phone_text(element: Optional[ET.Element]) -> str:
     return ""
 
 
+def _children(parent: Optional[ET.Element], name: str) -> list[ET.Element]:
+    if parent is None:
+        return []
+    return [el for el in list(parent) if _local(el.tag) == name]
+
+
+def _put(
+    result: dict[str, str],
+    tab: str,
+    index: int,
+    field_key: str,
+    value: str,
+) -> None:
+    """Сохранить значение и в индексированном, и в плоском (первая строка) виде."""
+    text = str(value or "").strip()
+    if not text:
+        return
+    result[f"{TAB_CODES[tab]}:{index}:{field_key}"] = text
+    if index == 0:
+        flat = f"{tab}.{field_key}"
+        if flat not in result:
+            result[flat] = text
+
+
+def _cargo_fields(cargo: ET.Element) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for xml_attr, key in (
+        ("НаимГруз", "наименование"),
+        ("КолМестГр", "количество_мест"),
+        ("Объем", "объем"),
+        ("ВидТар", "вид_тары"),
+        ("СостГруз", "состояние_груза"),
+        ("СпУпак", "способ_упаковки"),
+    ):
+        fields[key] = _attr(cargo, xml_attr)
+    mass = _child(cargo, "ПлМасГруз")
+    fields["масса_брутто"] = _attr(mass, "МасБрутЗнач")
+    dims = _child(cargo, "Габар")
+    if dims is not None:
+        parts = [
+            _attr(dims, name)
+            for name in ("ДлЗнач", "ШирЗнач", "ВысЗнач")
+            if _attr(dims, name)
+        ]
+        if parts:
+            fields["габариты"] = " × ".join(parts)
+    return fields
+
+
+def _driver_fields(driver: ET.Element) -> dict[str, str]:
+    series = _attr(driver, "СерВУ")
+    number = _attr(driver, "НомВУ")
+    phone = _phone_text(driver)
+    return {
+        "Водитель_инн": _attr(driver, "ИННФЛ"),
+        "Водитель_фио": _fio_text(_child(driver, "ФИО")),
+        "Водитель_телефон": "" if phone == "-" else phone,
+        "ву_серия_номер": " ".join(part for part in (series, number) if part).strip(),
+        "дата_выдачи_ву": _attr(driver, "ДатаВыдВУ"),
+    }
+
+
+def _vehicle_fields(ts: ET.Element) -> dict[str, str]:
+    fields: dict[str, str] = {
+        "госномер": _attr(ts, "РегНомер"),
+        "вин": _attr(ts, "НомерВИН"),
+    }
+    park = _child(ts, "ПарТС")
+    if park is not None:
+        for xml_attr, key in (
+            ("Марка", "марка"),
+            ("Тип", "тип_тс"),
+            ("Грузопод", "грузоподъемность"),
+            ("Вместим", "объем_кузова"),
+        ):
+            fields[key] = _attr(park, xml_attr)
+    return fields
+
+
 def parse_etrn_xml(data: bytes) -> dict[str, str]:
-    """Разобрать XML титула Т1 в плоский словарь полей для сверки."""
+    """Разобрать XML титула Т1 в словарь полей для сверки.
+
+    Ключи ``<-tab>.<field>`` сохраняются для первой записи (совместимость),
+    ключи ``<код_вкладки>:<индекс>:<поле>`` — для каждой записи, включая
+    дополнительные водителей, грузы, ТС, маршруты и контрагентов.
+    """
     try:
         root = ET.fromstring(data)
     except (ET.ParseError, ValueError):
@@ -125,101 +321,37 @@ def parse_etrn_xml(data: bytes) -> dict[str, str]:
         return {}
     result: dict[str, str] = {}
 
-    # --- Груз ---
     cargo_wrap = _first(sod, "СвГруз")
-    cargo = _first(cargo_wrap, "ОпГруз") if cargo_wrap is not None else None
-    if cargo is not None:
-        for xml_attr, key in (
-            ("НаимГруз", "cargo.наименование"),
-            ("КолМестГр", "cargo.количество_мест"),
-            ("Объем", "cargo.объем"),
-            ("ВидТар", "cargo.вид_тары"),
-            ("СостГруз", "cargo.состояние_груза"),
-            ("СпУпак", "cargo.способ_упаковки"),
-        ):
-            value = _attr(cargo, xml_attr)
-            if value:
-                result[key] = value
-        mass = _child(cargo, "ПлМасГруз")
-        mass_value = _attr(mass, "МасБрутЗнач")
-        if mass_value:
-            result["cargo.масса_брутто"] = mass_value
-        dims = _child(cargo, "Габар")
-        if dims is not None:
-            parts = [
-                _attr(dims, name)
-                for name in ("ДлЗнач", "ШирЗнач", "ВысЗнач")
-                if _attr(dims, name)
-            ]
-            if parts:
-                result["cargo.габариты"] = " × ".join(parts)
+    for index, cargo in enumerate(_children(cargo_wrap, "ОпГруз")):
+        for key, value in _cargo_fields(cargo).items():
+            _put(result, "cargo", index, key, value)
 
-    # --- Водитель ---
-    driver = _first(sod, "СвВодит")
-    if driver is not None:
-        inn = _attr(driver, "ИННФЛ")
-        if inn:
-            result["drivers.Водитель_инн"] = inn
-        fio = _fio_text(_child(driver, "ФИО"))
-        if fio:
-            result["drivers.Водитель_фио"] = fio
-        phone = _phone_text(driver)
-        if phone:
-            result["drivers.Водитель_телефон"] = phone
-        series = _attr(driver, "СерВУ")
-        number = _attr(driver, "НомВУ")
-        vu = " ".join(part for part in (series, number) if part).strip()
-        if vu:
-            result["drivers.ву_серия_номер"] = vu
-        issue_date = _attr(driver, "ДатаВыдВУ")
-        if issue_date:
-            result["drivers.дата_выдачи_ву"] = issue_date
+    for index, driver in enumerate(_children(sod, "СвВодит")):
+        for key, value in _driver_fields(driver).items():
+            _put(result, "drivers", index, key, value)
 
-    # --- Транспортное средство ---
     ts_wrap = _first(sod, "СвТС")
-    ts = _child(ts_wrap, "ТС") if ts_wrap is not None else None
-    if ts is not None:
-        plate = _attr(ts, "РегНомер")
-        if plate:
-            result["vehicles.госномер"] = plate
-        vin = _attr(ts, "НомерВИН")
-        if vin:
-            result["vehicles.вин"] = vin
-        park = _child(ts, "ПарТС")
-        if park is not None:
-            for xml_attr, key in (
-                ("Марка", "vehicles.марка"),
-                ("Тип", "vehicles.тип_тс"),
-                ("Грузопод", "vehicles.грузоподъемность"),
-                ("Вместим", "vehicles.объем_кузова"),
-            ):
-                value = _attr(park, xml_attr)
-                if value:
-                    result[key] = value
+    vehicles = _children(ts_wrap, "ТС") + _children(ts_wrap, "Прицеп")
+    for index, ts in enumerate(vehicles):
+        for key, value in _vehicle_fields(ts).items():
+            _put(result, "vehicles", index, key, value)
 
-    # --- Маршрут ---
     loading = _first(sod, "СвПогруз")
     if loading is not None:
         load_addr_el = _first(loading, "ФАдресПогр")
         load_addr = _first(load_addr_el, "АдресИнф") if load_addr_el is not None else None
-        load_text = _attr(load_addr, "АдрТекст")
-        if load_text:
-            result["route.точка_загрузки"] = load_text
         load_dt = _attr(loading, "ФДатВрПриб") or _attr(loading, "ЗаявПогр")
-        if load_dt:
-            result["route.дата_погрузки"] = load_dt.split("T", 1)[0].strip()
         unload_dt = _attr(loading, "ФДатВрУбыт")
-        if unload_dt:
-            result["route.дата_выгрузки"] = unload_dt.split("T", 1)[0].strip()
+        _put(result, "route", 0, "точка_загрузки", _attr(load_addr, "АдрТекст"))
+        _put(result, "route", 0, "дата_погрузки", load_dt.split("T", 1)[0].strip())
+        _put(result, "route", 0, "дата_выгрузки", unload_dt.split("T", 1)[0].strip())
     gp = _first(sod, "СвГП")
     if gp is not None:
         delivery_el = _first(gp, "АдресДостГр")
         delivery = _first(delivery_el, "АдресИнф") if delivery_el is not None else None
-        unload_text = _attr(delivery, "АдрТекст")
-        if unload_text:
-            result["route.точка_выгрузки"] = unload_text
+        _put(result, "route", 0, "точка_выгрузки", _attr(delivery, "АдрТекст"))
 
-    # --- Контрагент (грузоотправитель в титуле Т1) ---
+    # Контрагент (грузоотправитель в титуле Т1).
     go = _first(sod, "СвГО")
     go_party = _first(go, "РекИдентГО") if go is not None else None
     if go_party is not None:
@@ -235,19 +367,34 @@ def parse_etrn_xml(data: bytes) -> dict[str, str]:
                     person = id_sv
                 name = _fio_text(_first(person, "ФИО"))
                 inn = _attr(person, "ИННФЛ") or _attr(person, "ИННЮЛ")
-            if name:
-                result["counterparties.контрагент_название"] = name
-            if inn:
-                result["counterparties.контрагент_инн"] = inn
+            _put(result, "counterparties", 0, "контрагент_название", name)
+            _put(result, "counterparties", 0, "контрагент_инн", inn)
         addr_wrap = _first(go_party, "Адрес")
         addr_inf = _first(addr_wrap, "АдрИнф") if addr_wrap is not None else None
-        address = _attr(addr_inf, "АдрТекст")
-        if address:
-            result["counterparties.контрагент_адрес"] = address
-        contact = _child(go_party, "Контакт")
-        phone = _phone_text(contact)
-        if phone and phone != "-":
-            result["counterparties.контрагент_телефон"] = phone
+        _put(result, "counterparties", 0, "контрагент_адрес", _attr(addr_inf, "АдрТекст"))
+        phone = _phone_text(_child(go_party, "Контакт"))
+        if phone != "-":
+            _put(result, "counterparties", 0, "контрагент_телефон", phone)
+
+    # Информационные поля несут все остальные записи и поля всех разделов.
+    for element in root.iter():
+        if _local(element.tag) != "ТекстИнф":
+            continue
+        ident = _attr(element, "Идентиф")
+        if not ident.startswith(INF_POL_PREFIX):
+            continue
+        parts = ident[len(INF_POL_PREFIX):].split(":", 2)
+        if len(parts) != 3:
+            continue
+        code, index_text, field_key = parts
+        tab = CODE_TO_TAB.get(code)
+        if tab is None:
+            continue
+        try:
+            index = int(index_text)
+        except ValueError:
+            continue
+        _put(result, tab, index, field_key, _attr(element, "Значение"))
     return result
 
 
@@ -391,25 +538,12 @@ def _normalize(value: str, kind: str) -> str:
     return _norm_text(text)
 
 
-def _local_rows(session: Session, deal_id: int) -> dict[str, dict[str, str]]:
+def _local_rows(session: Session, deal_id: int) -> dict[str, list[dict[str, str]]]:
     from . import transport
 
-    rows: dict[str, dict[str, str]] = {}
-    for tab in ("cargo", "drivers", "vehicles", "route", "counterparties"):
-        tab_rows = transport._tab_rows(session, deal_id, tab)
-        if tab == "counterparties" and tab_rows:
-            chosen = tab_rows[0]
-            for row in tab_rows:
-                role = (row.get("контрагент_роль") or "").casefold()
-                if any(
-                    word in role for word in ("заказчик", "клиент", "грузоотправитель")
-                ) and (row.get("контрагент_инн") or "").strip():
-                    chosen = row
-                    break
-            rows[tab] = chosen
-        else:
-            rows[tab] = tab_rows[0] if tab_rows else {}
-    return rows
+    return {
+        tab: transport._tab_rows(session, deal_id, tab) for tab in TAB_CODES
+    }
 
 
 def _latest_etrn_document(
@@ -445,40 +579,51 @@ def reconcile_etrn_fields(
     entries: list[dict[str, str]] = []
     if document is not None and etrn_fields:
         for tab, field_key, field_label, etrn_key, kind in MAPPED_FIELDS:
-            local = str((local_rows.get(tab) or {}).get(field_key) or "").strip()
-            if not local:
-                continue
-            etrn = str(etrn_fields.get(etrn_key) or "").strip()
-            local_norm = _normalize(local, kind)
-            etrn_norm = _normalize(etrn, kind)
-            if not local_norm:
-                continue
-            if not etrn_norm:
-                status = "missing"
-                message = (
-                    f"Поле «{field_label}» заполнено в заказе, но в ЭТрН пусто — "
-                    "сохраните черновик в Saby"
+            for index, row in enumerate(local_rows.get(tab) or []):
+                local = str(row.get(field_key) or "").strip()
+                if not local:
+                    continue
+                local_norm = _normalize(local, kind)
+                if not local_norm:
+                    continue
+                indexed_key = f"{TAB_CODES[tab]}:{index}:{field_key}"
+                etrn = str(etrn_fields.get(indexed_key) or "").strip()
+                if not etrn and index == 0:
+                    # Старые снимки ЭТрН хранили только плоские ключи первой строки.
+                    etrn = str(etrn_fields.get(etrn_key) or "").strip()
+                etrn_norm = _normalize(etrn, kind)
+                if not etrn_norm:
+                    status = "missing"
+                    message = (
+                        f"Запись {index + 1}: поле «{field_label}» заполнено в заказе, "
+                        "но в ЭТрН пусто — сохраните черновик в Saby"
+                        if index > 0
+                        else f"Поле «{field_label}» заполнено в заказе, но в ЭТрН пусто — "
+                        "сохраните черновик в Saby"
+                    )
+                elif local_norm == etrn_norm:
+                    status = "match"
+                    message = f"Поле «{field_label}» совпадает с ЭТрН"
+                else:
+                    status = "mismatch"
+                    prefix = f"Запись {index + 1}: " if index > 0 else ""
+                    message = (
+                        f"{prefix}Поле «{field_label}» не совпадает с ЭТрН: "
+                        f"в заказе «{local}», в ЭТрН «{etrn}»"
+                    )
+                entries.append(
+                    {
+                        "tab": tab,
+                        "row_index": index,
+                        "row_id": str(row.get("_row_id") or ""),
+                        "field_key": field_key,
+                        "field_label": field_label,
+                        "status": status,
+                        "local": local,
+                        "etrn": etrn,
+                        "message": message,
+                    }
                 )
-            elif local_norm == etrn_norm:
-                status = "match"
-                message = f"Поле «{field_label}» совпадает с ЭТрН"
-            else:
-                status = "mismatch"
-                message = (
-                    f"Поле «{field_label}» не совпадает с ЭТрН: "
-                    f"в заказе «{local}», в ЭТрН «{etrn}»"
-                )
-            entries.append(
-                {
-                    "tab": tab,
-                    "field_key": field_key,
-                    "field_label": field_label,
-                    "status": status,
-                    "local": local,
-                    "etrn": etrn,
-                    "message": message,
-                }
-            )
 
     changed = False
     if persist:
@@ -496,7 +641,7 @@ def reconcile_etrn_fields(
             if issue.field_key.startswith(DISCREPANCY_PREFIX)
         ]
         desired = {
-            f"{DISCREPANCY_PREFIX}{entry['tab']}:{entry['field_key']}": entry
+            discrepancy_key(entry["tab"], entry["field_key"], entry["row_index"]): entry
             for entry in entries
             if entry["status"] != "match"
         }

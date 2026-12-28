@@ -30,8 +30,11 @@ def fake_app(monkeypatch):
     monkeypatch.setattr(
         saby_import,
         "_load_documents",
-        lambda period, code=None: [
-            item for item in items if code is None or item["type"] == code
+        lambda period, code=None, directions=("Входящий",): [
+            item
+            for item in items
+            if (code is None or item["type"] == code)
+            and (not item.get("direction") or item["direction"] in directions)
         ],
     )
     monkeypatch.setattr(saby_import, "has_real_credentials", lambda: True)
