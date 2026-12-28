@@ -6,7 +6,7 @@ from sqlmodel import Session, select
 from ..auth import get_current_user
 from ..database import get_session
 from ..models import RoutePoint, SyncError, TimelineEvent, TransportDocument, User, utcnow
-from ..transport_documents import TRANSPORT_DOC_LABELS
+from ..transport_documents import CORRECTABLE_DOC_TYPES, TRANSPORT_DOC_LABELS
 from ..schemas import (
     RoutePointCreate,
     RoutePointRead,
@@ -609,6 +609,20 @@ def correct_document(
     session: Session = Depends(get_session),
 ) -> TransportDocumentRead:
     document = _document(document_id, current_user, session, edit=True)
+    if document.doc_type not in CORRECTABLE_DOC_TYPES:
+        label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+        detail = (
+            f"Корректировка недоступна для документа «{label}»: "
+            "Saby API не предусматривает создание корректировки."
+        )
+        if document.doc_type == "PE":
+            detail += (
+                " Поручение экспедитору можно изменить в черновике до отправки "
+                "или отозвать (титул отзыва, КНД 1110488)."
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=detail
+        )
     try:
         correction = transport.create_correction(
             session, document, author_user_id=current_user.id

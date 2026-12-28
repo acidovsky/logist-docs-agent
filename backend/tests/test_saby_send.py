@@ -179,6 +179,37 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     assert not [e for e in errors if e["field_key"] == "saby_send"]
 
 
+def test_correction_only_supported_for_etrn(client, user_headers):
+    """Saby API не поддерживает корректировку ПЭ/ЭР/др. — только ЭТрН."""
+    deal = _deal_with_counterparty(client, user_headers)
+    created_ids = {}
+    for doc_type in ("PE", "ER", "ETRN"):
+        response = client.post(
+            f"/api/deals/{deal['id']}/transport-documents",
+            json={"doc_type": doc_type},
+            headers=user_headers,
+        )
+        assert response.status_code == 201, response.text
+        created_ids[doc_type] = response.json()["id"]
+
+    for doc_type in ("PE", "ER"):
+        attempt = client.post(
+            f"/api/transport-documents/{created_ids[doc_type]}/correct",
+            headers=user_headers,
+        )
+        assert attempt.status_code == 400, attempt.text
+        assert "Saby API не предусматривает" in attempt.json()["detail"]
+        if doc_type == "PE":
+            assert "отзыв" in attempt.json()["detail"].lower()
+
+    etrn = client.post(
+        f"/api/transport-documents/{created_ids['ETRN']}/correct",
+        headers=user_headers,
+    )
+    assert etrn.status_code == 201, etrn.text
+    assert etrn.json()["status"] == "corrected"
+
+
 def test_send_etrn_sends_draft_to_counterparty(
     client, user_headers, fake_saby_send
 ):

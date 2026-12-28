@@ -960,9 +960,11 @@ export default function TransportDocumentsPanel({
                             {saveDraftMutation.isPending ? '⏳ Сохраняем' : 'Сохранить'}
                           </button>
                         )}
+                        {/* Корректировка в Saby API предусмотрена только для ЭТрН
+                            (действие «Изменение»); для ПЭ/ЭР/путевого/договора — нет. */}
                         {latest &&
                           !readOnly &&
-                          type !== 'EZZ' &&
+                          type === 'ETRN' &&
                           !isDraftDocument(latest) && (
                           <button
                             type="button"

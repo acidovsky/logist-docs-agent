@@ -28,6 +28,12 @@ TRANSPORT_DOC_LABELS: dict[str, str] = {
     str(item["code"]): str(item["label"]) for item in TRANSPORT_DOC_TYPES
 }
 
+# Типы документов, для которых Saby API предусматривает корректировку
+# (действие «Изменение»). Для ForwarderESD (ПЭ/ЭР), ЭПЛ и договора
+# корректировка не предусмотрена: ПЭ можно обновить в черновике или
+# отозвать отдельным титулом (КНД 1110488).
+CORRECTABLE_DOC_TYPES: set[str] = {"ETRN"}
+
 TRANSPORT_DOC_ORDER: dict[str, int] = {
     str(item["code"]): int(item["order"]) for item in TRANSPORT_DOC_TYPES
 }

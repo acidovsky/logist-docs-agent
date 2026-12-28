@@ -31,6 +31,7 @@ from ..models import (
     utcnow,
 )
 from ..transport_documents import (
+    CORRECTABLE_DOC_TYPES,
     TRANSPORT_DOC_LABELS,
     scenario_document_types,
 )
@@ -1145,6 +1146,11 @@ def create_correction(
     author_user_id: Optional[int] = None,
 ) -> TransportDocument:
     """Создать корректировку документа (отдельная запись со статусом corrected)."""
+    if document.doc_type not in CORRECTABLE_DOC_TYPES:
+        label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
+        raise ValueError(
+            f"Saby API не предусматривает корректировку для документа «{label}»"
+        )
     deal = session.get(Deal, document.deal_id)
     if deal is None:
         raise ValueError("Заказ не найден")
