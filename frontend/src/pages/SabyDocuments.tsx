@@ -16,10 +16,10 @@ import {
 } from '../components/smart-table/tableFilters'
 
 // Колонки Saby, скрытые по умолчанию; профиль пользователя их переопределяет.
+// «Тип» (type_name) виден по умолчанию.
 const DEFAULT_COLUMNS: VisibilityState = {
   number: false,
   party_inn: false,
-  type_name: false,
   actions: false,
 }
 
