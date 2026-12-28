@@ -1307,6 +1307,7 @@ def sync_documents_from_saby(
                         "state": state_name,
                         "party_inn": item.get("party_inn", ""),
                         "party_name": item.get("party_name", ""),
+                        "link": item.get("link", ""),
                     }
                 },
                 status=status,

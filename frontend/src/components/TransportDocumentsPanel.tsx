@@ -65,6 +65,25 @@ export function documentSabyState(doc: TransportDocumentItem): string {
   return ''
 }
 
+// Ссылка на карточку документа в Saby (открывается в новой вкладке).
+export function documentSabyLink(doc: TransportDocumentItem): string {
+  const payload = doc.payload as Record<string, unknown> | undefined
+  const draft = payload?.saby_draft
+  if (draft && typeof draft === 'object' && !Array.isArray(draft)) {
+    const link = (draft as Record<string, unknown>).link
+    if (typeof link === 'string' && link.trim()) return link.trim()
+  }
+  const saby = payload?.saby
+  if (saby && typeof saby === 'object' && !Array.isArray(saby)) {
+    const link = (saby as Record<string, unknown>).link
+    if (typeof link === 'string' && link.trim()) return link.trim()
+  }
+  if (doc.saby_doc_id) {
+    return `https://online.sbis.ru/opendoc.html?guid=${encodeURIComponent(doc.saby_doc_id)}`
+  }
+  return ''
+}
+
 // Статус документа соответствует реальному состоянию в Saby, а не
 // локальным «Создан/Отправлен». Без Saby ID документ — локальный черновик.
 export function documentStatusLabel(doc: TransportDocumentItem): string {
@@ -847,14 +866,16 @@ export default function TransportDocumentsPanel({
                     </td>
                     <td className="px-3 py-2.5">
                       <div className="flex flex-wrap justify-start gap-1.5">
-                        {latest && (
-                          <button
-                            type="button"
-                            onClick={() => openDocument(latest)}
-                            className="min-h-9 rounded-lg border-2 border-blue-500 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 shadow-sm transition-colors hover:bg-blue-100"
+                        {latest && documentSabyLink(latest) && (
+                          <a
+                            href={documentSabyLink(latest)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Открыть документ в Saby в новой вкладке"
+                            className="inline-flex min-h-9 items-center rounded-lg border-2 border-sky-400 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 shadow-sm transition-colors hover:bg-sky-100"
                           >
-                            Просмотр
-                          </button>
+                            Ссылка
+                          </a>
                         )}
                         {!readOnly &&
                           type === 'ETRN' &&
@@ -950,6 +971,15 @@ export default function TransportDocumentsPanel({
                             className="min-h-9 rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 shadow-sm transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             Создать корректировку
+                          </button>
+                        )}
+                        {latest && (
+                          <button
+                            type="button"
+                            onClick={() => openDocument(latest)}
+                            className="min-h-9 rounded-lg border-2 border-blue-500 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 shadow-sm transition-colors hover:bg-blue-100"
+                          >
+                            Просмотреть JSON
                           </button>
                         )}
                       </div>

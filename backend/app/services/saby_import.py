@@ -546,6 +546,7 @@ def import_application_deals(session: Session, importing_user) -> dict[str, Any]
                     "type_name": item.get("type_name", ""),
                     "party_inn": party_inn,
                     "party_name": party_name,
+                    "link": item.get("link", ""),
                 }
             },
             status="sent_to_saby" if _saby_state_is_final(item.get("state")) else "created",
@@ -757,6 +758,7 @@ def import_forwarder_order_deals(session: Session, importing_user) -> dict[str, 
                         "direction": direction,
                         "party_inn": party_inn,
                         "party_name": party_name,
+                        "link": item.get("link", ""),
                     }
                 },
                 status=(
@@ -865,6 +867,11 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
 
     state = str(detail.get("state") or "")
     saby_info = dict(payload.get("saby") or {}) if isinstance(payload.get("saby"), dict) else {}
+    card_link = (
+        str(raw.get("СсылкаДляНашаОрганизация") or "").strip()
+        if isinstance(raw, dict)
+        else ""
+    )
     saby_info.update(
         {
             "id": document.saby_doc_id,
@@ -874,6 +881,8 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
             "last_refresh_at": utcnow().isoformat(),
         }
     )
+    if card_link:
+        saby_info["link"] = card_link
     payload["saby"] = saby_info
     payload["saby_seen_events"] = seen
 
@@ -1053,6 +1062,7 @@ def _load_documents(
                 "party_kpp": party.get("kpp", ""),
                 "direction": doc.get("direction", ""),
                 "regulation": regulation_name,
+                "link": str(raw.get("СсылкаДляНашаОрганизация") or ""),
             }
         )
     items.sort(key=lambda item: (item["date"], item["type_name"]), reverse=True)

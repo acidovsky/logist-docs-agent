@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { TransportDocumentItem } from '../api/transport'
 import {
+  documentSabyLink,
   documentSabyState,
   documentStatusLabel,
   documentStatusTone,
@@ -78,5 +79,27 @@ describe('статус транспортного документа по Saby',
       isDraftDocument(doc({ status: 'sent_to_saby', saby_doc_id: 'old' })),
     ).toBe(true)
     expect(isDraftDocument(doc({ status: 'corrected' }))).toBe(false)
+  })
+
+  it('ссылка на документ в Saby берётся из payload или по Saby ID', () => {
+    expect(
+      documentSabyLink(
+        doc({
+          payload: { saby_draft: { link: 'https://online.sbis.ru/doc/1' } },
+        }),
+      ),
+    ).toBe('https://online.sbis.ru/doc/1')
+    expect(
+      documentSabyLink(
+        doc({
+          saby_doc_id: 'saby-1',
+          payload: { saby: { link: 'https://online.sbis.ru/doc/2' } },
+        }),
+      ),
+    ).toBe('https://online.sbis.ru/doc/2')
+    expect(documentSabyLink(doc({ saby_doc_id: 'saby id' }))).toBe(
+      'https://online.sbis.ru/opendoc.html?guid=saby%20id',
+    )
+    expect(documentSabyLink(doc({}))).toBe('')
   })
 })
