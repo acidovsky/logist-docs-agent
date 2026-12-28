@@ -1,0 +1,242 @@
+"""Импорт новых поручений экспедитору из Saby как заказов."""
+
+import pytest
+
+from app.services import saby_import
+
+PE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Файл ВерсФорм="5.01">
+  <Документ КНД="1110486">
+    <СодИнфКлнт НомДок="1" ДатаДок="14.12.2026">
+      <СвГруз ДатОтгрС="15.12.2026" ДатДостГрС="17.12.2026">
+        <ОпГруз НаимГруз="Мебель" КолМестГр="8" Объем="12">
+          <ВесГруз ВесБрутто="150" ВесНетто="140"/>
+        </ОпГруз>
+        <СвТС ВидТС="1" ТипКузов="тент"/>
+        <АдрГруз>
+          <АдрПриемГруз>
+            <Адрес><АдрИнф АдрТекст="г. Москва, ул. Складская, д. 1"/></Адрес>
+          </АдрПриемГруз>
+        </АдрГруз>
+        <АдрПунктНазн>
+          <АдрВыдГруз АдрКоммент="г. Казань, ул. Выгрузочная, д. 2">
+            <Адрес><АдрИнф АдрТекст="г. Казань, ул. Выгрузочная, д. 2"/></Адрес>
+          </АдрВыдГруз>
+        </АдрПунктНазн>
+      </СвГруз>
+    </СодИнфКлнт>
+  </Документ>
+</Файл>""".encode("utf-8")
+
+
+@pytest.fixture()
+def fake_saby(monkeypatch):
+    items = [
+        {
+            "id": "saby-pe-1",
+            "type": "ForwarderESD",
+            "type_name": "Экспедиторские документы (ПЭ/ЭР)",
+            "number": "1",
+            "date": "14.12.2026",
+            "state": "Документ редактируется",
+            "name": "Экспедиторский документ № 1",
+            "party_name": "ООО Клиент",
+            "party_inn": "7701234567",
+            "party_kpp": "770101001",
+            "direction": "Входящий",
+            "regulation": "Поручение экспедитору",
+        },
+        {
+            "id": "saby-pe-2",
+            "type": "ForwarderESD",
+            "type_name": "Экспедиторские документы (ПЭ/ЭР)",
+            "number": "2",
+            "date": "15.12.2026",
+            "state": "Документ редактируется",
+            "name": "Экспедиторский документ № 2",
+            "party_name": "ООО Тест",
+            "party_inn": "7700000016",
+            "party_kpp": "770100001",
+            "direction": "Исходящий",
+            "regulation": "Поручение экспедитору",
+        },
+        {
+            "id": "saby-er-3",
+            "type": "ForwarderESD",
+            "type_name": "Экспедиторские документы (ПЭ/ЭР)",
+            "number": "3",
+            "date": "15.12.2026",
+            "state": "Документ редактируется",
+            "name": "Экспедиторский документ № 3",
+            "party_name": "ООО Тест",
+            "party_inn": "7700000016",
+            "party_kpp": "770100001",
+            "direction": "Исходящий",
+            "regulation": "Экспедиторская расписка",
+        },
+    ]
+    calls: list[tuple[str | None, tuple[str, ...]]] = []
+
+    def fake_load(period, code=None, directions=("Входящий",)):
+        calls.append((code, tuple(directions)))
+        return [
+            item
+            for item in items
+            if item["direction"] in directions
+        ]
+
+    monkeypatch.setattr(saby_import, "_load_documents", fake_load)
+    monkeypatch.setattr(saby_import, "has_real_credentials", lambda: True)
+    monkeypatch.setattr(saby_import, "get_saby_token", lambda use_mock=False: "tok")
+    monkeypatch.setattr(
+        saby_import,
+        "enrich_party",
+        lambda token, party: {**party, "kind": "ЮЛ"},
+    )
+    monkeypatch.setattr(
+        saby_import,
+        "_download_forwarder_xml",
+        lambda document_id: PE_XML if document_id == "saby-pe-1" else None,
+    )
+    return {"items": items, "calls": calls}
+
+
+def _import(client, headers) -> dict:
+    response = client.post(
+        "/api/deals/import-saby-forwarder-orders", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _deals(client, headers) -> list[dict]:
+    return client.get("/api/deals?mine=false&open=false", headers=headers).json()
+
+
+def _fields(client, headers, deal_id: int) -> dict[str, dict]:
+    data = client.get(f"/api/deals/{deal_id}/fields", headers=headers).json()
+    return {tab["key"]: tab for tab in data["tabs"]}
+
+
+def _values(tab: dict) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for row in tab["rows"]:
+        for value in row["values"]:
+            if value.get("value"):
+                result.setdefault(value["key"], []).append(value["value"])
+    return result
+
+
+def test_parse_forwarder_order_xml_reads_cargo_route_requirements():
+    parsed = saby_import.parse_forwarder_order_xml(PE_XML)
+    assert parsed["cargo"][0]["наименование"] == "Мебель"
+    assert parsed["cargo"][0]["количество_мест"] == "8"
+    assert parsed["cargo"][0]["объем"] == "12"
+    assert parsed["cargo"][0]["масса_брутто"] == "150"
+    assert parsed["cargo"][0]["масса_нетто"] == "140"
+    route = parsed["route"][0]
+    assert route["точка_загрузки"] == "г. Москва, ул. Складская, д. 1"
+    assert route["точка_выгрузки"] == "г. Казань, ул. Выгрузочная, д. 2"
+    assert route["дата_погрузки"] == "15.12.2026"
+    assert route["дата_выгрузки"] == "17.12.2026"
+    requirements = parsed["vehicle_requirements"][0]
+    assert requirements["тип"] == "автомобильный"
+    assert requirements["тип_тс"] == "тент"
+    assert saby_import.parse_forwarder_order_xml(b"<broken") == {}
+
+
+def test_import_forwarder_orders_creates_deals_only_for_pe(
+    client, user_headers, fake_saby
+):
+    result = _import(client, user_headers)
+    assert result["found"] == 2
+    assert result["created"] == 2
+    assert result["skipped"] == 0
+    assert any(
+        code == "ForwarderESD" and "Входящий" in directions and "Исходящий" in directions
+        for code, directions in fake_saby["calls"]
+    )
+
+    deals = [d for d in _deals(client, user_headers) if d.get("source") == "saby"]
+    by_doc = {d["saby_doc_id"]: d for d in deals}
+    assert set(by_doc) == {"saby-pe-1", "saby-pe-2"}
+    assert "saby-er-3" not in by_doc
+
+    incoming = by_doc["saby-pe-1"]
+    assert "1" in incoming["title"]
+    assert incoming["has_expeditor"] is True
+    assert incoming["expeditor_side"] == "us"
+    assert incoming["is_new"] is True
+    assert incoming["assigned_to_id"] is None
+    outgoing = by_doc["saby-pe-2"]
+    assert outgoing["has_expeditor"] is True
+    assert outgoing["expeditor_side"] == "external"
+
+    # Внутренний документ «Поручение экспедитору» создан и привязан к Saby ID.
+    docs = client.get(
+        f"/api/deals/{incoming['id']}/transport-documents", headers=user_headers
+    ).json()
+    pe_doc = next(doc for doc in docs if doc["doc_type"] == "PE")
+    assert pe_doc["saby_doc_id"] == "saby-pe-1"
+    assert pe_doc["number"] == "1"
+    assert pe_doc["saby_state"] == "Документ редактируется"
+
+    # Контрагент и поля из XML (груз, маршрут, требования) заполнены.
+    fields = _fields(client, user_headers, incoming["id"])
+    assert _values(fields["counterparties"])["контрагент_название"] == ["ООО Клиент"]
+    assert _values(fields["counterparties"])["контрагент_роль"] == ["Заказчик"]
+    assert _values(fields["cargo"])["наименование"] == ["Мебель"]
+    assert _values(fields["cargo"])["масса_брутто"] == ["150"]
+    assert _values(fields["route"])["точка_выгрузки"] == [
+        "г. Казань, ул. Выгрузочная, д. 2"
+    ]
+    assert _values(fields["route"])["дата_погрузки"] == ["15.12.2026"]
+    assert _values(fields["vehicle_requirements"])["тип_тс"] == ["тент"]
+    assert _values(fields["vehicle_requirements"])["тип"] == ["автомобильный"]
+
+    # У исходящего поручения контрагент — экспедитор.
+    outgoing_fields = _fields(client, user_headers, outgoing["id"])
+    assert _values(outgoing_fields["counterparties"])["контрагент_роль"] == [
+        "Экспедитор"
+    ]
+
+
+def test_import_forwarder_orders_is_idempotent_and_skips_existing(
+    client, user_headers, fake_saby
+):
+    assert _import(client, user_headers)["created"] == 2
+    second = _import(client, user_headers)
+    assert second["created"] == 0
+    assert second["skipped"] == 2
+    assert len(
+        [d for d in _deals(client, user_headers) if d.get("source") == "saby"]
+    ) == 2
+
+
+def test_existing_pe_document_in_deal_prevents_new_deal(
+    client, user_headers, fake_saby, db_session
+):
+    from app.models import Deal
+    from app.services import transport
+
+    other = client.post(
+        "/api/deals", json={"title": "Существующий заказ"}, headers=user_headers
+    ).json()
+    deal_row = db_session.get(Deal, other["id"])
+    transport.create_document(
+        db_session,
+        deal_row,
+        doc_type="PE",
+        number="1",
+        saby_doc_id="saby-pe-1",
+        event_title="Поручение экспедитору получено из Saby",
+    )
+    db_session.commit()
+
+    result = _import(client, user_headers)
+    assert result["found"] == 2
+    assert result["created"] == 1
+    assert result["skipped"] == 1
+    deals = _deals(client, user_headers)
+    assert not any(d.get("saby_doc_id") == "saby-pe-1" for d in deals)
+    assert any(d.get("saby_doc_id") == "saby-pe-2" for d in deals)

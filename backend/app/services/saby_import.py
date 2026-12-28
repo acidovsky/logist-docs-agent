@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import re
 import sys
 import threading
@@ -15,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
@@ -51,6 +53,10 @@ _mem_cache: dict[str, tuple[float, Any]] = {}
 _fetch_lock = threading.Lock()
 _refresh_lock = threading.Lock()
 _refreshing: set[str] = set()
+# Проверка новых поручений экспедитору запускается при каждом заходе на
+# страницу документов Saby (в т.ч. двумя вкладками) — сериализуем, чтобы
+# параллельные запросы не создали два заказа по одному документу.
+_forwarder_import_lock = threading.Lock()
 
 
 def _age_seconds(value: Any) -> float:
@@ -572,6 +578,209 @@ def import_application_deals(session: Session, importing_user) -> dict[str, Any]
         "skipped": skipped,
         "conflicts": conflicts,
     }
+
+
+def _is_forwarder_order_item(item: dict[str, Any]) -> bool:
+    """Это поручение экспедитору (а не расписка и не складской документ)."""
+    text = f"{item.get('regulation', '')} {item.get('name', '')}".casefold()
+    if "складск" in text:
+        return False
+    return "поручение" in text
+
+
+def _forwarder_party_row(item: dict[str, Any], role: str) -> dict[str, str]:
+    """Строка контрагента из карточки документа Saby (с обогащением)."""
+    party = {
+        "inn": str(item.get("party_inn") or ""),
+        "kpp": str(item.get("party_kpp") or ""),
+        "name": str(item.get("party_name") or ""),
+        "full_name": str(item.get("party_name") or ""),
+        "address": "",
+        "kind": "ЮЛ" if item.get("party_kpp") else "",
+        "edo_id": "",
+    }
+    try:
+        party = enrich_party(get_saby_token(use_mock=False), party)
+    except Exception:  # noqa: BLE001 — реквизиты уточнить не удалось
+        pass
+    row = to_deal_row(party)
+    row["контрагент_роль"] = role
+    return row
+
+
+def import_forwarder_order_deals(session: Session, importing_user) -> dict[str, Any]:
+    """Импортировать новые поручения экспедитору (ForwarderESD) как заказы.
+
+    Проверяются оба направления Saby (входящие и исходящие). По каждому
+    новому поручению экспедитору создаётся заказ (владелец — системный
+    пользователь Saby, бейджик NEW), внутренний документ «Поручение
+    экспедитору» с привязкой к Saby ID и заполняются поля из карточки и
+    XML вложения (контрагент, груз, маршрут, требования к транспорту).
+    Если заказ или документ с таким Saby ID уже есть — новый не создаётся.
+    """
+    if not has_real_credentials():
+        raise SabyError("Нет ключей Saby: заполните .saby.local.json")
+    period = parse_period(None, None)
+    with _forwarder_import_lock:
+        items = [
+            item
+            for item in _load_documents(
+                period, "ForwarderESD", ("Входящий", "Исходящий")
+            )
+            if _is_forwarder_order_item(item)
+        ]
+        saby_user = ensure_saby_system_user(session)
+        open_status = session.exec(
+            select(Status).where(Status.code == "open")
+        ).first()
+        existing_deals = {
+            deal.saby_doc_id: deal
+            for deal in session.exec(
+                select(Deal).where(Deal.saby_doc_id.is_not(None))
+            ).all()
+            if deal.saby_doc_id
+        }
+        existing_docs = {
+            document.saby_doc_id: document
+            for document in session.exec(
+                select(TransportDocument).where(
+                    TransportDocument.saby_doc_id.is_not(None)
+                )
+            ).all()
+            if document.saby_doc_id
+        }
+
+        created_ids: list[int] = []
+        skipped = 0
+        for item in items:
+            saby_doc_id = str(item.get("id") or "")
+            if not saby_doc_id:
+                skipped += 1
+                continue
+
+            existing_deal = existing_deals.get(saby_doc_id)
+            existing_doc = existing_docs.get(saby_doc_id)
+            if existing_deal is not None or existing_doc is not None:
+                skipped += 1
+                deal_id = (
+                    existing_deal.id
+                    if existing_deal is not None
+                    else existing_doc.deal_id
+                )
+                # Догрузить поля из XML (идемпотентно, ручные правки не
+                # перетираются), если поручение уже было импортировано ранее.
+                try:
+                    pull_forwarder_order_fields(session, deal_id, saby_doc_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+
+            number = str(item.get("number") or "")
+            direction = str(item.get("direction") or "")
+            party_inn = str(item.get("party_inn") or "")
+            party_name = str(item.get("party_name") or "")
+            # Исходящее поручение мы отправляем внешнему экспедитору,
+            # входящее — получаем от клиента (мы сами экспедитор).
+            side = (
+                "external"
+                if direction == "Исходящий"
+                else "us"
+                if direction == "Входящий"
+                else ""
+            )
+            title = (
+                f"Поручение экспедитору Saby №{number}"
+                if number
+                else (
+                    str(item.get("name") or "").strip()
+                    or "Поручение экспедитору Saby"
+                )
+            )
+            deal = Deal(
+                title=title,
+                owner_id=saby_user.id,
+                assigned_to_id=None,
+                status="open",
+                status_id=open_status.id if open_status is not None else None,
+                carrier_type="own",
+                has_expeditor=True,
+                expeditor_side=side,
+                takes_ownership=False,
+                source="saby",
+                saby_doc_id=saby_doc_id,
+                created_at=_parse_saby_date(item.get("date")) or utcnow(),
+            )
+            session.add(deal)
+            session.flush()
+
+            if party_inn or party_name:
+                role = "Экспедитор" if direction == "Исходящий" else "Заказчик"
+                deal_fields.merge_external_rows(
+                    session,
+                    deal.id,
+                    TAB_KEY,
+                    [_forwarder_party_row(item, role)],
+                )
+
+            document = transport_service.create_document(
+                session,
+                deal,
+                doc_type="PE",
+                author_user_id=importing_user.id if importing_user else None,
+                number=number,
+                carrier_name=party_name,
+                payload={
+                    "saby": {
+                        "id": saby_doc_id,
+                        "number": number,
+                        "date": item.get("date", ""),
+                        "state": item.get("state", ""),
+                        "type_name": item.get("type_name", ""),
+                        "regulation": item.get("regulation", ""),
+                        "direction": direction,
+                        "party_inn": party_inn,
+                        "party_name": party_name,
+                    }
+                },
+                status=(
+                    "sent_to_saby"
+                    if _saby_state_is_final(item.get("state"))
+                    else "created"
+                ),
+                event_title="Поручение экспедитору получено из Saby",
+                saby_doc_id=saby_doc_id,
+            )
+
+            try:
+                pull_forwarder_order_fields(session, deal.id, saby_doc_id)
+            except Exception:  # noqa: BLE001 — импорт не должен падать из-за XML
+                pass
+
+            log_activity(
+                session,
+                deal.id,
+                importing_user,
+                title=(
+                    f"Заказ создан из поручения экспедитору Saby №{number}"
+                    if number
+                    else "Заказ создан из поручения экспедитору Saby"
+                ),
+                description=(
+                    f"Документ Saby: {item.get('type_name', '')} · "
+                    f"состояние: {item.get('state', '')} · источник: Saby"
+                ).strip(" ·"),
+            )
+            session.commit()
+            created_ids.append(deal.id)
+            existing_deals[saby_doc_id] = deal
+            existing_docs[saby_doc_id] = document
+
+        return {
+            "found": len(items),
+            "created": len(created_ids),
+            "created_ids": created_ids,
+            "skipped": skipped,
+        }
 
 
 def refresh_document_from_saby(session: Session, document: TransportDocument) -> dict[str, Any]:
@@ -1180,6 +1389,307 @@ def pull_transport_order_fields(session: Session, deal_id: int, saby_doc_id: str
     changed = 0
     for tab_key, row in parsed.items():
         changed += deal_fields.merge_external_rows(session, deal_id, tab_key, [row])
+    return changed
+
+
+_VEHICLE_KIND_CODES: dict[str, str] = {
+    "1": "автомобильный",
+    "2": "внутренний водный",
+    "3": "воздушный",
+    "4": "железнодорожный",
+    "5": "морской",
+}
+
+
+def _xml_address_text(element: Optional[ET.Element]) -> str:
+    """Человекочитаемый адрес из элемента XML (АдрИнф/АдрРФ/АдрГАР)."""
+    if element is None:
+        return ""
+    for item in element.iter():
+        for attr in ("АдрТекст", "ИныеСвед", "АдресТекст"):
+            value = str(item.attrib.get(attr) or "").strip()
+            if value:
+                return value
+        if _local_tag(item.tag) in ("АдрТекст", "ИныеСвед", "АдресТекст"):
+            text = (item.text or "").strip()
+            if text:
+                return text
+    for item in element.iter():
+        value = str(item.attrib.get("АдрКоммент") or "").strip()
+        if value:
+            return value
+    for item in element.iter():
+        if _local_tag(item.tag) in ("АдрРФ", "АдрГАР"):
+            parts = [
+                str(item.attrib.get(attr) or "").strip()
+                for attr in ("Индекс", "НаимРегион", "Город", "Улица", "Дом")
+            ]
+            parts = [part for part in parts if part]
+            if parts:
+                return ", ".join(parts)
+            texts = [
+                str(child.text or "").strip()
+                for child in item.iter()
+                if _local_tag(child.tag)
+                in ("НаимРегион", "НаселенПункт", "Наим", "Улица", "Дом")
+                and str(child.text or "").strip()
+            ]
+            if texts:
+                return ", ".join(dict.fromkeys(texts))
+    return ""
+
+
+def _xml_coords(element: Optional[ET.Element]) -> tuple[str, str]:
+    """Широта и долгота точки из XML (атрибуты или элементы Коорд)."""
+    if element is None:
+        return "", ""
+    latitude = longitude = ""
+    for item in element.iter():
+        if not latitude:
+            for attr in ("Широта", "Latitude", "ШиротаГр"):
+                value = str(item.attrib.get(attr) or "").strip()
+                if value:
+                    latitude = value
+                    break
+        if not longitude:
+            for attr in ("Долгота", "Longitude", "ДолготаГр"):
+                value = str(item.attrib.get(attr) or "").strip()
+                if value:
+                    longitude = value
+                    break
+        tag = _local_tag(item.tag)
+        if tag in ("Широта", "Latitude") and not latitude:
+            latitude = str(item.text or "").strip()
+        if tag in ("Долгота", "Longitude") and not longitude:
+            longitude = str(item.text or "").strip()
+    return latitude, longitude
+
+
+def _xml_date_text(value: object) -> str:
+    """Дата из XML в формате ДД.ММ.ГГГГ (как в полях заказа)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parsed = _parse_saby_date(text)
+    return parsed.strftime("%d.%m.%Y") if parsed else text.split("T", 1)[0].strip()
+
+
+def parse_forwarder_order_xml(data: bytes) -> dict[str, list[dict[str, str]]]:
+    """Разобрать XML поручения экспедитору (ПоручениеЭкспедитору, 5.01).
+
+    Возвращает {ключ вкладки: [строки полей]}: груз (все ОпГруз всех СвГруз),
+    маршрут (приём/выдача, даты, координаты) и требования к транспорту
+    (вид транспорта и тип кузова из СвТС). Битый XML — {}.
+    """
+    try:
+        root = ET.fromstring(data)
+    except (ET.ParseError, ValueError):
+        return {}
+    sod = _first_element(root, "СодИнфКлнт")
+    if sod is None:
+        # Встречаются и вложения в структуре заявки — поддерживаем её же.
+        legacy = parse_transport_order_xml(data)
+        return {tab: [row] for tab, row in legacy.items() if row}
+
+    cargo_rows: list[dict[str, str]] = []
+    route: dict[str, str] = {}
+    vehicle_req: dict[str, str] = {}
+    gruz_blocks = [
+        element for element in sod.iter() if _local_tag(element.tag) == "СвГруз"
+    ]
+    for index, gruz in enumerate(gruz_blocks):
+        opis_blocks = [
+            child for child in gruz if _local_tag(child.tag) == "ОпГруз"
+        ] or [
+            element
+            for element in gruz.iter()
+            if _local_tag(element.tag) == "ОпГруз"
+        ]
+        for opis in opis_blocks:
+            row: dict[str, str] = {}
+            for xml_attr, field_key in (
+                ("НаимГруз", "наименование"),
+                ("КолМестГр", "количество_мест"),
+                ("КолГрМест", "количество_мест"),
+                ("Объем", "объем"),
+                ("СостГруз", "состояние_груза"),
+            ):
+                value = _element_text_attr(opis, xml_attr)
+                if value and field_key not in row:
+                    row[field_key] = value
+            ves = _first_element(opis, "ВесГруз")
+            if ves is not None:
+                for xml_attr, field_key in (
+                    ("ВесБрутто", "масса_брутто"),
+                    ("ВесНетто", "масса_нетто"),
+                ):
+                    value = _element_text_attr(ves, xml_attr)
+                    if value:
+                        row[field_key] = value
+            if not row.get("масса_брутто"):
+                mass_el = _first_element(opis, "ПлМасГруз") or _first_element(
+                    opis, "МасГруз"
+                )
+                value = _element_text_attr(mass_el, "МасБрутЗнач")
+                if value:
+                    row["масса_брутто"] = value
+            dims = (
+                _first_element(opis, "ГабарУпак")
+                or _first_element(opis, "РазмерГрМест")
+                or _first_element(opis, "Габар")
+            )
+            if dims is not None:
+                parts = [
+                    _element_text_attr(dims, attr)
+                    for attr in ("ДлЗнач", "ШирЗнач", "ВысЗнач")
+                ]
+                parts = [part for part in parts if part]
+                if parts:
+                    row["габариты"] = " × ".join(parts)
+            if row:
+                cargo_rows.append(row)
+
+        if index == 0:
+            load_date = _xml_date_text(
+                _element_text_attr(gruz, "ДатОтгрС")
+                or _element_text_attr(gruz, "ДатОтгрПо")
+            )
+            unload_date = _xml_date_text(
+                _element_text_attr(gruz, "ДатДостГрС")
+                or _element_text_attr(gruz, "ДатДостГрПо")
+            )
+            if load_date:
+                route["дата_погрузки"] = load_date
+            if unload_date:
+                route["дата_выгрузки"] = unload_date
+            load_el = _first_element(gruz, "АдрГруз")
+            unload_el = _first_element(gruz, "АдрПунктНазн")
+            load_addr = _xml_address_text(load_el)
+            unload_addr = _xml_address_text(unload_el)
+            if load_addr:
+                route["точка_загрузки"] = load_addr
+            if unload_addr:
+                route["точка_выгрузки"] = unload_addr
+            lat, lon = _xml_coords(load_el)
+            if lat:
+                route["широта_загрузки"] = lat
+            if lon:
+                route["долгота_загрузки"] = lon
+            lat, lon = _xml_coords(unload_el)
+            if lat:
+                route["широта_выгрузки"] = lat
+            if lon:
+                route["долгота_выгрузки"] = lon
+
+        for transport in [
+            child for child in gruz if _local_tag(child.tag) == "СвТС"
+        ]:
+            kind = _element_text_attr(transport, "ВидТС")
+            if kind and "тип" not in vehicle_req:
+                mapped = _VEHICLE_KIND_CODES.get(kind)
+                if mapped:
+                    vehicle_req["тип"] = mapped
+                elif not kind.isdigit():
+                    vehicle_req["тип"] = kind
+            for xml_attr, field_key in (
+                ("ТипКузов", "тип_тс"),
+                ("Тип", "тип_тс"),
+                ("Грузопод", "грузоподъемность"),
+                ("Вместим", "объем_кузова"),
+            ):
+                value = _element_text_attr(transport, xml_attr)
+                if value and field_key not in vehicle_req:
+                    vehicle_req[field_key] = value
+
+    if not cargo_rows and not route and not vehicle_req:
+        legacy = parse_transport_order_xml(data)
+        return {tab: [row] for tab, row in legacy.items() if row}
+
+    result: dict[str, list[dict[str, str]]] = {}
+    if cargo_rows:
+        result["cargo"] = cargo_rows
+    if route:
+        result["route"] = [route]
+    if vehicle_req:
+        result["vehicle_requirements"] = [vehicle_req]
+    return result
+
+
+def _download_forwarder_xml(document_id: str) -> Optional[bytes]:
+    """Скачать XML вложения «ПоручениеЭкспедитору» из карточки Saby."""
+    token = get_saby_token(use_mock=False)
+    card = call_saby_method(
+        token,
+        "СБИС.ПрочитатьДокумент",
+        {"Документ": {"Идентификатор": document_id}},
+        use_mock=False,
+    )
+    attachments = card.get("Вложение") or []
+    candidates = [
+        item
+        for item in attachments
+        if isinstance(item, dict)
+        and isinstance(item.get("Файл"), dict)
+        and item["Файл"].get("Ссылка")
+    ]
+    if not candidates:
+        return None
+
+    def score(attachment: dict[str, Any]) -> int:
+        type_name = str(attachment.get("Тип") or "")
+        file_info = attachment.get("Файл") or {}
+        filename = str(file_info.get("Имя") or "").casefold()
+        if "поручени" in type_name.casefold():
+            return 3
+        if type_name in ("ForwarderESD", "ЭПД") or ".xml" in filename:
+            return 2
+        return 1
+
+    attachment = max(candidates, key=score)
+    url = str((attachment.get("Файл") or {}).get("Ссылка") or "")
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "X-SBISAccessToken": token},
+    )
+    with urllib.request.urlopen(request, timeout=90) as response:
+        raw = response.read()
+    if raw[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                names = [
+                    name for name in archive.namelist() if name.lower().endswith(".xml")
+                ]
+                if not names:
+                    return None
+                return archive.read(names[0])
+        except zipfile.BadZipFile:
+            return None
+    if raw.lstrip()[:1] == b"<":
+        return raw
+    return None
+
+
+def pull_forwarder_order_fields(
+    session: Session, deal_id: int, saby_doc_id: str
+) -> int:
+    """Подтянуть поля поручения экспедитору из XML вложения Saby.
+
+    Заполняет груз, маршрут и требования к транспорту; ручные значения не
+    перетираются (merge_external_rows), повторный вызов идемпотентен.
+    """
+    try:
+        data = _download_forwarder_xml(saby_doc_id)
+    except Exception:  # noqa: BLE001 — подтягивание полей не должно ронять импорт
+        return 0
+    if not data:
+        return 0
+    parsed = parse_forwarder_order_xml(data)
+    changed = 0
+    for tab_key, rows in parsed.items():
+        if rows:
+            changed += deal_fields.merge_external_rows(
+                session, deal_id, tab_key, rows
+            )
     return changed
 
 

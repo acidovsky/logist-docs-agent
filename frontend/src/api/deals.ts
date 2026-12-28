@@ -99,6 +99,14 @@ export async function importSabyApplications(): Promise<ImportSabyApplicationsRe
   return response.data
 }
 
+// Проверить Saby и создать заказы по новым поручениям экспедитору.
+export async function importSabyForwarderOrders(): Promise<ImportSabyApplicationsResult> {
+  const response = await client.post<ImportSabyApplicationsResult>(
+    '/deals/import-saby-forwarder-orders',
+  )
+  return response.data
+}
+
 // Машина из автопарка компании (агрегат по полям всех заказов; пока машин
 // нет — сервер возвращает примеры с example=true).
 export interface FleetVehicle {

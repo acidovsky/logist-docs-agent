@@ -614,6 +614,28 @@ def import_saby_applications(
         ) from exc
 
 
+@router.post("/import-saby-forwarder-orders")
+def import_saby_forwarder_orders(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """Проверить Saby и создать заказы по новым поручениям экспедитору.
+
+    Вызывается при заходе на страницу «Документы Saby»: каждое новое
+    поручение экспедитору (ForwarderESD, регламент «Поручение экспедитору»)
+    становится заказом с внутренним документом ПЭ и заполненными полями.
+    Если заказ по этому документу уже есть, новый не создаётся.
+    """
+    try:
+        return saby_import_service.import_forwarder_order_deals(
+            session, current_user
+        )
+    except saby_import_service.SabyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
+        ) from exc
+
+
 # Образцы автопарка, пока в заказах нет ни одной настоящей машины:
 # при выборе «Свой транспорт» сразу видно, как выглядит выбор, и можно
 # кликнуть пример — поля заполнятся, дальше их правит сотрудник.

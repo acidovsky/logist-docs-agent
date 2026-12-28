@@ -3,7 +3,11 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { VisibilityState } from '@tanstack/react-table'
 import { getErrorMessage } from '../api/client'
-import { getSabyDocuments, getSabyTypes } from '../api/deals'
+import {
+  getSabyDocuments,
+  getSabyTypes,
+  importSabyForwarderOrders,
+} from '../api/deals'
 import { getMySettings, saveMySettings } from '../api/settings'
 import type { SabyTypeSummary } from '../api/types'
 import AnimatedDots from '../components/AnimatedDots'
@@ -37,7 +41,29 @@ export default function SabyDocuments() {
   const [columnVisibility, setColumnVisibility] =
     useState<VisibilityState>(DEFAULT_COLUMNS)
   const hydratedRef = useRef(false)
+  const forwarderCheckedRef = useRef(false)
+  const [forwarderMessage, setForwarderMessage] = useState('')
   const saveTimerRef = useRef<number | undefined>(undefined)
+
+  // При заходе на страницу проверяем Saby на новые поручения экспедитору:
+  // по каждому новому поручению создаётся заказ (повторный заход дублей не даёт).
+  useEffect(() => {
+    if (forwarderCheckedRef.current) return
+    forwarderCheckedRef.current = true
+    void importSabyForwarderOrders()
+      .then((result) => {
+        if (result.created > 0) {
+          setForwarderMessage(
+            `По новым поручениям экспедитору создано заказов: ${result.created}.`,
+          )
+          queryClient.invalidateQueries({ queryKey: ['deals'] })
+          queryClient.invalidateQueries({ queryKey: ['deals-trash'] })
+        }
+      })
+      .catch(() => {
+        // Проверка не должна мешать просмотру документов Saby.
+      })
+  }, [queryClient])
 
   // Настройки отображения сохраняются в профиле пользователя на бэкенде.
   const settingsQuery = useQuery({
@@ -123,6 +149,11 @@ export default function SabyDocuments() {
           <p className="mt-1 text-sm text-slate-500">
             Документы, доступные вашей компании через API Saby (СБИС).
           </p>
+          {forwarderMessage && (
+            <p role="status" className="mt-1 text-sm font-medium text-emerald-700">
+              {forwarderMessage}
+            </p>
+          )}
         </div>
         <button
           type="button"
