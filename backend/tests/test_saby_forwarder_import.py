@@ -145,6 +145,87 @@ def test_parse_forwarder_order_xml_reads_cargo_route_requirements():
     assert saby_import.parse_forwarder_order_xml(b"<broken") == {}
 
 
+def test_parse_forwarder_xml_reads_parties_contacts_and_requirements():
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Файл><Документ><СодИнфКлнт НомДок="4" ДатаДок="28.12.2026">
+  <СвГруз ДатОтгрС="28.12.2026" ДатДостГрС="28.12.2026">
+    <ОпГруз НаимГруз="Офисная мебель" КолМестГр="35" Объем="10"/>
+    <СвТС ВидТС="1" ТипКузов="1т, 12м3, Закрытый кузов"/>
+  </СвГруз>
+  <СвКлнт>
+    <ИдСв><СвЮЛУч ИННЮЛ="3663177625" КПП="366301001"
+      НаимОрг="ООО РОМАШКА" ОГРН="1263600006075"/></ИдСв>
+    <Адрес><АдрИнф АдрТекст="г. Воронеж, ул. Тестовая, 1"/></Адрес>
+    <Контакт><Тлф>+7 (920) 416-48-70</Тлф></Контакт>
+  </СвКлнт>
+  <СвЭксп>
+    <ИдСв><СвЮЛУч ИННЮЛ="3665833368" КПП="366601001"
+      НаимОрг="ООО ТАХИОН"/></ИдСв>
+    <Адрес><АдрИнф АдрТекст="г. Воронеж, ул. Березовая, 24"/></Адрес>
+  </СвЭксп>
+</СодИнфКлнт></Документ></Файл>""".encode("utf-8")
+    parsed = saby_import.parse_forwarder_order_xml(xml)
+    parties = parsed["counterparties"]
+    assert parties[0]["контрагент_роль"] == "Заказчик"
+    assert parties[0]["контрагент_название"] == "ООО РОМАШКА"
+    assert parties[0]["контрагент_инн"] == "3663177625"
+    assert parties[0]["контрагент_кпп"] == "366301001"
+    assert parties[0]["контрагент_огрн_огрнип"] == "1263600006075"
+    assert parties[0]["контрагент_адрес"] == "г. Воронеж, ул. Тестовая, 1"
+    assert parties[0]["контрагент_телефон"] == "+7 (920) 416-48-70"
+    assert parties[0]["контрагент_тип_лица"] == "ЮЛ"
+    assert parties[1]["контрагент_роль"] == "Экспедитор"
+    assert parties[1]["контрагент_инн"] == "3665833368"
+    requirements = parsed["vehicle_requirements"][0]
+    assert requirements["тип"] == "автомобильный"
+    assert requirements["тип_тс"] == "1т, 12м3, Закрытый кузов"
+    assert requirements["грузоподъемность"] == "1"
+    assert requirements["объем_кузова"] == "12"
+
+
+def test_generated_etrn_and_manual_documents_contain_all_order_fields(
+    client, user_headers, admin_headers, fake_saby
+):
+    assert _import(client, user_headers)["created"] == 2
+    deal = next(
+        d for d in _deals(client, user_headers)
+        if d.get("saby_doc_id") == "saby-pe-1"
+    )
+    deal_id = deal["id"]
+
+    # Ручное создание ПЭ/ЭР/путевого: payload содержит все поля заказа.
+    for doc_type in ("PE", "ER", "EPL"):
+        created = client.post(
+            f"/api/deals/{deal_id}/transport-documents",
+            json={"doc_type": doc_type},
+            headers=admin_headers,
+        )
+        assert created.status_code == 201, created.text
+        payload = created.json()["payload"]
+        assert payload["cargo"]["наименование"] == "Мебель"
+        assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
+        assert payload["fields"]["cargo"][0]["масса_брутто"] == "150"
+        assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
+        assert payload["fields"]["counterparties"][0]["контрагент_название"] == "ООО Клиент"
+
+    generated = client.post(
+        f"/api/deals/{deal_id}/transport-documents/generate-etrn",
+        headers=admin_headers,
+    )
+    assert generated.status_code == 200, generated.text
+    etrn = next(doc for doc in generated.json() if doc["doc_type"] == "ETRN")
+    payload = etrn["payload"]
+    assert payload["cargo"]["наименование"] == "Мебель"
+    assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
+    assert payload["unload_point"] == "г. Казань, ул. Выгрузочная, д. 2"
+    assert payload["fields"]["cargo"][0]["наименование"] == "Мебель"
+    assert payload["fields"]["route"][0]["точка_выгрузки"] == (
+        "г. Казань, ул. Выгрузочная, д. 2"
+    )
+    assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
+    assert any(doc["doc_type"] == "PE" for doc in payload["documents"])
+
+
 def test_import_forwarder_orders_creates_deals_only_for_pe(
     client, user_headers, fake_saby
 ):

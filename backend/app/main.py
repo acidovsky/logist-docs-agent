@@ -80,11 +80,13 @@ def _ensure_admin_users() -> None:
 
 
 def _backfill_empty_document_payloads() -> None:
-    """Заполнить пустой payload локальных транспортных документов.
+    """Дополнить payload документов снимком полей заказа.
 
     Ранее созданные вручную ЭЗЗ/путевой/ПЭ/ЭР/договор получали payload={}
-    и в просмотре JSON были пустыми. Теперь снимок заказа строится при
-    создании, а уже существующие пустые документы чиним при старте.
+    и в просмотре JSON были пустыми, а импортированные из Saby документы
+    содержали только блок saby. Теперь при создании документ сразу получает
+    снимок всех полей заказа, а существующим документам недостающие ключи
+    снимка добавляются при старте (уже сохранённые значения не перетираем).
     """
     from .services import transport as transport_service
 
@@ -92,14 +94,9 @@ def _backfill_empty_document_payloads() -> None:
         documents = session.exec(select(TransportDocument)).all()
         changed = False
         for document in documents:
-            if document.payload:
-                continue
-            fixed = transport_service.build_document_payload(
-                session, document.deal_id, document.doc_type
-            )
-            if fixed:
-                document.payload = fixed
-                session.add(document)
+            if transport_service.refresh_document_payload_snapshot(
+                session, document, overwrite=False
+            ):
                 changed = True
         if changed:
             session.commit()

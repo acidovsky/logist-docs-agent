@@ -492,6 +492,13 @@ def import_application_deals(session: Session, importing_user) -> dict[str, Any]
                 pull_transport_order_fields(session, deal.id, saby_doc_id)
             except Exception:  # noqa: BLE001 — проверка не должна падать из-за XML
                 pass
+            for existing in session.exec(
+                select(TransportDocument).where(
+                    TransportDocument.deal_id == deal.id
+                )
+            ).all():
+                transport_service.refresh_document_payload_snapshot(session, existing)
+            session.commit()
             continue
 
         title = (
@@ -523,7 +530,7 @@ def import_application_deals(session: Session, importing_user) -> dict[str, Any]
             )
 
         # Заявка — она же внутренний документ ЭЗЗ этого заказа.
-        transport_service.create_document(
+        ezz_document = transport_service.create_document(
             session,
             deal,
             doc_type="EZZ",
@@ -552,6 +559,7 @@ def import_application_deals(session: Session, importing_user) -> dict[str, Any]
             pull_transport_order_fields(session, deal.id, saby_doc_id)
         except Exception:  # noqa: BLE001 — импорт не должен падать из-за XML
             pass
+        transport_service.refresh_document_payload_snapshot(session, ezz_document)
 
         log_activity(
             session,
@@ -673,6 +681,15 @@ def import_forwarder_order_deals(session: Session, importing_user) -> dict[str, 
                     pull_forwarder_order_fields(session, deal_id, saby_doc_id)
                 except Exception:  # noqa: BLE001
                     pass
+                for existing in session.exec(
+                    select(TransportDocument).where(
+                        TransportDocument.deal_id == deal_id
+                    )
+                ).all():
+                    transport_service.refresh_document_payload_snapshot(
+                        session, existing, overwrite=False
+                    )
+                session.commit()
                 continue
 
             number = str(item.get("number") or "")
@@ -755,6 +772,7 @@ def import_forwarder_order_deals(session: Session, importing_user) -> dict[str, 
                 pull_forwarder_order_fields(session, deal.id, saby_doc_id)
             except Exception:  # noqa: BLE001 — импорт не должен падать из-за XML
                 pass
+            transport_service.refresh_document_payload_snapshot(session, document)
 
             log_activity(
                 session,
@@ -1474,12 +1492,144 @@ def _xml_date_text(value: object) -> str:
     return parsed.strftime("%d.%m.%Y") if parsed else text.split("T", 1)[0].strip()
 
 
+_CAPACITY_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(?:тонн[а-я]*|т)(?![а-яa-z])", re.IGNORECASE
+)
+_VOLUME_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(?:м3|м³|куб\.?\s*м|кубометр[а-я]*)", re.IGNORECASE
+)
+
+
+def _number_text(value: str) -> str:
+    """Число из строки без лишних нулей (1,50 → 1.5)."""
+    try:
+        number = float(str(value).replace(",", "."))
+    except ValueError:
+        return str(value).strip()
+    return f"{number:.6f}".rstrip("0").rstrip(".")
+
+
+def _xml_fio_text(element: Optional[ET.Element]) -> str:
+    if element is None:
+        return ""
+    fio = _first_element(element, "ФИО")
+    candidates: list[str] = []
+    if fio is not None:
+        candidates.append(
+            " ".join(
+                part
+                for part in (
+                    _element_text_attr(fio, "Фамилия"),
+                    _element_text_attr(fio, "Имя"),
+                    _element_text_attr(fio, "Отчество"),
+                )
+                if part
+            )
+        )
+        if fio.text:
+            candidates.append(str(fio.text).strip())
+    candidates.append(
+        " ".join(
+            part
+            for part in (
+                _element_text_attr(element, "Фамилия"),
+                _element_text_attr(element, "Имя"),
+                _element_text_attr(element, "Отчество"),
+            )
+            if part
+        )
+    )
+    for candidate in candidates:
+        if candidate and candidate.strip():
+            return candidate.strip()
+    return ""
+
+
+def _xml_phone_text(element: Optional[ET.Element]) -> str:
+    if element is None:
+        return ""
+    for item in element.iter():
+        if _local_tag(item.tag) not in ("Тлф", "Телефон", "Тел"):
+            continue
+        text = (
+            str(item.text or "").strip()
+            or str(item.attrib.get("value") or "").strip()
+            or str(item.attrib.get("Номер") or "").strip()
+        )
+        if text and text != "-":
+            return text
+    return ""
+
+
+def _xml_party_row(
+    element: Optional[ET.Element], role: str
+) -> dict[str, str]:
+    """Строка вкладки «Контрагенты» из XML-блока участника перевозки."""
+    if element is None:
+        return {}
+    row: dict[str, str] = {"контрагент_роль": role}
+    legal = _first_element(element, "СвЮЛУч")
+    person = _first_element(element, "СвФЛ") or _first_element(element, "СвИП")
+    if legal is not None:
+        name = _element_text_attr(legal, "НаимОрг") or _element_text_attr(
+            legal, "СокрНаим"
+        )
+        inn = _element_text_attr(legal, "ИННЮЛ")
+        kpp = _element_text_attr(legal, "КПП")
+        ogrn = _element_text_attr(legal, "ОГРН")
+        if name:
+            row["контрагент_название"] = name
+        if inn:
+            row["контрагент_инн"] = inn
+        if kpp:
+            row["контрагент_кпп"] = kpp
+        if ogrn:
+            row["контрагент_огрн_огрнип"] = ogrn
+        row["контрагент_тип_лица"] = "ЮЛ"
+    if person is not None:
+        fio = _xml_fio_text(person)
+        if fio:
+            row["контрагент_фио"] = fio
+        inn = (
+            _element_text_attr(person, "ИННФЛ")
+            or _element_text_attr(person, "ИННЮЛ")
+            or _element_text_attr(person, "ИНН")
+            or _element_text_attr(person, "Идентиф")
+        )
+        if inn:
+            row["контрагент_инн"] = inn
+        if "контрагент_тип_лица" not in row:
+            row["контрагент_тип_лица"] = (
+                "ИП" if _local_tag(person.tag) == "СвИП" else "ФЛ"
+            )
+    short_name = _element_text_attr(element, "СокрНаим")
+    if short_name:
+        row["контрагент_название"] = short_name
+        if "контрагент_тип_лица" not in row:
+            row["контрагент_тип_лица"] = "ЮЛ"
+    address = _xml_address_text(element)
+    if address:
+        row["контрагент_адрес"] = address
+    phone = _xml_phone_text(element)
+    if phone:
+        row["контрагент_телефон"] = phone
+    if not (
+        row.get("контрагент_инн")
+        or row.get("контрагент_название")
+        or row.get("контрагент_фио")
+    ):
+        return {}
+    return row
+
+
 def parse_forwarder_order_xml(data: bytes) -> dict[str, list[dict[str, str]]]:
     """Разобрать XML поручения экспедитору (ПоручениеЭкспедитору, 5.01).
 
-    Возвращает {ключ вкладки: [строки полей]}: груз (все ОпГруз всех СвГруз),
+    Возвращает {ключ вкладки: [строки полей]}: контрагенты (заказчик,
+    экспедитор, грузоотправитель/получатель), груз (все ОпГруз всех СвГруз),
     маршрут (приём/выдача, даты, координаты) и требования к транспорту
-    (вид транспорта и тип кузова из СвТС). Битый XML — {}.
+    (вид транспорта, тип кузова, грузоподъёмность и объём из описания).
+    Битый XML — {}.
     """
     try:
         root = ET.fromstring(data)
@@ -1494,9 +1644,31 @@ def parse_forwarder_order_xml(data: bytes) -> dict[str, list[dict[str, str]]]:
     cargo_rows: list[dict[str, str]] = []
     route: dict[str, str] = {}
     vehicle_req: dict[str, str] = {}
+    party_rows: list[dict[str, str]] = []
+    seen_party_inns: set[str] = set()
     gruz_blocks = [
         element for element in sod.iter() if _local_tag(element.tag) == "СвГруз"
     ]
+
+    def add_party(element: Optional[ET.Element], role: str) -> None:
+        row = _xml_party_row(element, role)
+        if not row:
+            return
+        inn = "".join(
+            ch for ch in str(row.get("контрагент_инн") or "") if ch.isdigit()
+        )
+        if inn and inn in seen_party_inns:
+            return
+        if inn:
+            seen_party_inns.add(inn)
+        party_rows.append(row)
+
+    add_party(_first_element(sod, "СвКлнт"), "Заказчик")
+    add_party(_first_element(sod, "СвЭксп"), "Экспедитор")
+    if gruz_blocks:
+        add_party(_first_element(gruz_blocks[0], "СвГО"), "Грузоотправитель")
+        add_party(_first_element(gruz_blocks[0], "СвГП"), "Грузополучатель")
+
     for index, gruz in enumerate(gruz_blocks):
         opis_blocks = [
             child for child in gruz if _local_tag(child.tag) == "ОпГруз"
@@ -1600,12 +1772,28 @@ def parse_forwarder_order_xml(data: bytes) -> dict[str, list[dict[str, str]]]:
                 value = _element_text_attr(transport, xml_attr)
                 if value and field_key not in vehicle_req:
                     vehicle_req[field_key] = value
+                    if field_key == "тип_тс":
+                        # В свободном описании кузова часто пишут
+                        # «1т, 12м3, Закрытый кузов» — вытаскиваем числа
+                        # в отдельные поля требования.
+                        capacity = _CAPACITY_RE.search(value)
+                        if capacity and "грузоподъемность" not in vehicle_req:
+                            vehicle_req["грузоподъемность"] = _number_text(
+                                capacity.group(1)
+                            )
+                        volume = _VOLUME_RE.search(value)
+                        if volume and "объем_кузова" not in vehicle_req:
+                            vehicle_req["объем_кузова"] = _number_text(
+                                volume.group(1)
+                            )
 
-    if not cargo_rows and not route and not vehicle_req:
+    if not cargo_rows and not route and not vehicle_req and not party_rows:
         legacy = parse_transport_order_xml(data)
         return {tab: [row] for tab, row in legacy.items() if row}
 
     result: dict[str, list[dict[str, str]]] = {}
+    if party_rows:
+        result["counterparties"] = party_rows
     if cargo_rows:
         result["cargo"] = cargo_rows
     if route:
@@ -1686,10 +1874,48 @@ def pull_forwarder_order_fields(
     parsed = parse_forwarder_order_xml(data)
     changed = 0
     for tab_key, rows in parsed.items():
-        if rows:
-            changed += deal_fields.merge_external_rows(
-                session, deal_id, tab_key, rows
+        if not rows:
+            continue
+        if tab_key == TAB_KEY:
+            existing_rows = {
+                str(row.get("контрагент_инн") or "").strip(): row
+                for row in transport_service._tab_rows(session, deal_id, TAB_KEY)
+            }
+            adjusted: list[dict[str, str]] = []
+            for row in rows:
+                item = dict(row)
+                old = existing_rows.get(
+                    str(item.get("контрагент_инн") or "").strip()
+                )
+                if old:
+                    # Короткое название/роль из карточки Saby важнее полного
+                    # названия из XML; остальные реквизиты дополняем.
+                    if old.get("контрагент_название") and item.get(
+                        "контрагент_название"
+                    ):
+                        item.pop("контрагент_название", None)
+                    if old.get("контрагент_фио") and item.get("контрагент_фио"):
+                        item.pop("контрагент_фио", None)
+                    if old.get("контрагент_роль"):
+                        item.pop("контрагент_роль", None)
+                adjusted.append(item)
+            rows = adjusted
+        changed += deal_fields.merge_external_rows(
+            session, deal_id, tab_key, rows
+        )
+    if changed:
+        # Обновляем снимок полей в документах заказа (ЭТрН только дополняем
+        # недостающими ключами), чтобы JSON содержал свежие данные из ПЭ.
+        documents = session.exec(
+            select(TransportDocument).where(
+                TransportDocument.deal_id == deal_id
             )
+        ).all()
+        for document in documents:
+            transport_service.refresh_document_payload_snapshot(
+                session, document
+            )
+        session.commit()
     return changed
 
 

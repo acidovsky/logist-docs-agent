@@ -364,6 +364,48 @@ def build_document_payload(
     return payload
 
 
+_SABY_PAYLOAD_KEYS = {
+    "saby",
+    "saby_draft",
+    "saby_seen_events",
+    "saby_unsynced",
+    "saby_sync_version",
+    "saby_last_update",
+}
+
+
+def refresh_document_payload_snapshot(
+    session: Session,
+    document: TransportDocument,
+    *,
+    overwrite: bool = True,
+) -> bool:
+    """Обновить снимок полей заказа в payload документа.
+
+    Сохраняет блоки Saby (saby, saby_draft и т.п.). Для ЭТрН не перетираем
+    существующие поля (у каждого ЭТрН своя точка выгрузки) — только
+    добавляем недостающие ключи. Возвращает True, если payload изменился.
+    """
+    payload = dict(document.payload or {})
+    snapshot = build_document_payload(
+        session, document.deal_id, document.doc_type
+    )
+    allow_overwrite = overwrite and document.doc_type != "ETRN"
+    changed = False
+    for key, value in snapshot.items():
+        if key in _SABY_PAYLOAD_KEYS:
+            continue
+        if not allow_overwrite and key in payload:
+            continue
+        if payload.get(key) != value:
+            payload[key] = value
+            changed = True
+    if changed:
+        document.payload = payload
+        session.add(document)
+    return changed
+
+
 def _unload_targets(session: Session, deal_id: int) -> list[dict[str, Any]]:
     """Пункты выгрузки: сначала RoutePoint, иначе строки вкладки «Маршрут»."""
     points = session.exec(
@@ -436,7 +478,7 @@ def generate_etrn(
     session: Session, deal: Deal, author_user_id: Optional[int] = None
 ) -> list[TransportDocument]:
     """Создать ЭТрН отдельно на каждый пункт выгрузки из полей заказа."""
-    base = build_payload(session, deal.id)
+    base = build_document_payload(session, deal.id, "ETRN")
     targets = _unload_targets(session, deal.id)
 
     existing = session.exec(
@@ -1207,6 +1249,7 @@ def sync_documents_from_saby(
                 event_title=f"{TRANSPORT_DOC_LABELS.get(doc_type, doc_type)} получен из Saby",
                 saby_doc_id=saby_id,
             )
+            refresh_document_payload_snapshot(session, document)
             created.append(document)
             existing_saby_ids.add(saby_id)
 

@@ -175,12 +175,8 @@ def create_transport_document(
         carrier_driver_row_id=payload.carrier_driver_row_id,
         carrier_name=payload.carrier_name,
         carrier_phone=payload.carrier_phone,
-        payload=(
-            transport.build_payload(session, deal.id)
-            if payload.doc_type == "ETRN"
-            else transport.build_document_payload(
-                session, deal.id, payload.doc_type
-            )
+        payload=transport.build_document_payload(
+            session, deal.id, payload.doc_type
         ),
     )
     session.commit()
