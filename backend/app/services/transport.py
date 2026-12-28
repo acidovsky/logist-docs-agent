@@ -1124,7 +1124,7 @@ def qr_for(document: TransportDocument) -> dict[str, Any]:
         "qr_url": "",
         "message": (
             "QR ещё не прислал Saby: его формирует Saby (ГИС ЭПД) "
-            "после регистрации титулов ЭТрН. Мы QR не генерируем."
+            "после регистрации титулов ЭТрН."
         ),
     }
 
