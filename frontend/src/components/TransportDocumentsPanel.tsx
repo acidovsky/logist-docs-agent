@@ -934,14 +934,13 @@ export default function TransportDocumentsPanel({
                             QR из Saby
                           </button>
                         )}
+                        {/* Если документ уже существует в Saby (черновик или
+                            дальше), повторно «Отправить в Saby» не нужно —
+                            для черновика остаётся только «Сохранить». */}
                         {latest &&
                           !readOnly &&
                           latest.status !== 'sent_to_saby' &&
-                          !(
-                            type === 'EZZ' &&
-                            Boolean(latest.saby_doc_id) &&
-                            Boolean((latest.payload as { saby?: unknown } | undefined)?.saby)
-                          ) && (
+                          !latest.saby_doc_id && (
                           <button
                             type="button"
                             disabled={sendMutation.isPending}
