@@ -103,6 +103,27 @@ def fake_saby(monkeypatch):
         "_download_forwarder_xml",
         lambda document_id: PE_XML if document_id == "saby-pe-1" else None,
     )
+
+    def fake_call(token, method, params, use_mock=False):
+        if "СписокНашихОрганизаций" in method:
+            return {
+                "НашаОрганизация": [
+                    {
+                        "ДокументооборотПодключен": "Да",
+                        "Тип": "ЮЛ",
+                        "СвЮЛ": {
+                            "ИНН": "3665833368",
+                            "КПП": "366601001",
+                            "Название": "Тахион, ООО",
+                            "НазваниеПолное": 'ООО "ТАХИОН"',
+                            "АдресЮридический": "г. Воронеж, ул. Березовая роща, 24",
+                        },
+                    }
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(saby_import, "call_saby_method", fake_call)
     return {"items": items, "calls": calls}
 
 
@@ -441,6 +462,8 @@ def test_saby_attachments_are_official_formalized_xml_with_order_data(
 
     # ЭЗЗ → ЗаказЗаявка, КНД 1110361.
     params, _ = saby_send._document_write_request(db_session, created["EZZ"])
+    assert params["НашаОрганизация"]["СвЮЛ"]["ИНН"] == "3665833368"
+    assert params["НашаОрганизация"]["СвЮЛ"]["КПП"] == "366601001"
     att = params["Вложение"][0]
     assert att["Тип"] == "ЗаказЗаявка"
     assert att["Подтип"] == "1110361"

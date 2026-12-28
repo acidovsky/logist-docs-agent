@@ -593,45 +593,124 @@ def _party_by_role(rows: list[dict[str, str]], words: tuple[str, ...]) -> dict[s
     return {}
 
 
-def _our_organization_row(session: Session, document: TransportDocument) -> dict[str, str]:
-    """Наша организация из карточки Saby (для СвКлнт/СвПрв документов)."""
-    if not document.saby_doc_id:
-        return {}
-    try:
-        from . import saby_import
+_our_org_cache: dict[str, dict[str, Any]] = {}
 
-        detail = saby_import.get_document_detail(
-            document.saby_doc_id, refresh=False, session=session
-        )
-        raw = detail.get("raw") if isinstance(detail, dict) else None
-        org = raw.get("НашаОрганизация") if isinstance(raw, dict) else None
-        if not isinstance(org, dict):
-            return {}
-        info = org.get("СвЮЛ") if isinstance(org.get("СвЮЛ"), dict) else {}
-        if not info:
-            info = org.get("СвФЛ") if isinstance(org.get("СвФЛ"), dict) else {}
-        if not info:
-            return {}
-        return {
-            "контрагент_название": str(info.get("Название") or info.get("НазваниеПолное") or ""),
-            "контрагент_фио": " ".join(
-                part
-                for part in (
-                    info.get("Фамилия"),
-                    info.get("Имя"),
-                    info.get("Отчество"),
-                )
-                if part
-            ),
-            "контрагент_инн": str(info.get("ИНН") or ""),
-            "контрагент_кпп": str(info.get("КПП") or ""),
-            "контрагент_огрн_огрнип": str(info.get("ОГРН") or info.get("ОГРНИП") or ""),
-            "контрагент_адрес": str(info.get("АдресЮридический") or info.get("Адрес") or ""),
-            "контрагент_телефон": str(org.get("Телефон") or ""),
-            "контрагент_роль": "Экспедитор",
-        }
-    except Exception:  # noqa: BLE001 — без карточки Saby работаем по полям заказа
+
+def _clean_our_org_object(org: dict[str, Any]) -> dict[str, Any]:
+    """Оставить в объекте «НашаОрганизация» только реквизиты для API."""
+    if not isinstance(org, dict):
         return {}
+    legal = org.get("СвЮЛ")
+    if isinstance(legal, dict) and legal:
+        attrs = {
+            key: str(legal.get(key) or "").strip()
+            for key in (
+                "ИНН",
+                "КПП",
+                "Название",
+                "НазваниеПолное",
+                "АдресЮридический",
+                "КодСтраны",
+            )
+            if str(legal.get(key) or "").strip()
+        }
+        if attrs:
+            return {"СвЮЛ": attrs, "Тип": str(org.get("Тип") or "ЮЛ")}
+    person = org.get("СвФЛ")
+    if isinstance(person, dict) and person:
+        attrs = {
+            key: str(person.get(key) or "").strip()
+            for key in (
+                "ИНН",
+                "Фамилия",
+                "Имя",
+                "Отчество",
+                "АдресЮридический",
+                "КодСтраны",
+            )
+            if str(person.get(key) or "").strip()
+        }
+        if attrs:
+            return {"СвФЛ": attrs, "Тип": str(org.get("Тип") or "ФЛ")}
+    return {}
+
+
+def _our_organization_object(
+    session: Session, document: TransportDocument
+) -> dict[str, Any]:
+    """Объект «НашаОрганизация» для СБИС.ЗаписатьДокумент.
+
+    Берём организацию из карточки документа Saby, а если документ ещё не
+    создан — автоматически запрашиваем список наших организаций из Saby
+    (подключённую к ЭДО, иначе первую).
+    """
+    if document.saby_doc_id:
+        try:
+            from . import saby_import
+
+            detail = saby_import.get_document_detail(
+                document.saby_doc_id, refresh=False, session=session
+            )
+            raw = detail.get("raw") if isinstance(detail, dict) else None
+            card_org = raw.get("НашаОрганизация") if isinstance(raw, dict) else None
+            cleaned = _clean_our_org_object(card_org or {})
+            if cleaned:
+                return cleaned
+        except Exception:  # noqa: BLE001 — пробуем список организаций
+            pass
+    cached = _our_org_cache.get("default")
+    if cached is not None:
+        return dict(cached)
+    try:
+        result = _call_saby("СБИС.СписокНашихОрганизаций", {"Фильтр": {}})
+        organizations = result.get("НашаОрганизация") or []
+        if isinstance(organizations, dict):
+            organizations = [organizations]
+        organizations = [item for item in organizations if isinstance(item, dict)]
+        if organizations:
+            chosen = next(
+                (
+                    item
+                    for item in organizations
+                    if str(item.get("ДокументооборотПодключен") or "") == "Да"
+                ),
+                organizations[0],
+            )
+            cleaned = _clean_our_org_object(chosen)
+            if cleaned:
+                _our_org_cache["default"] = cleaned
+                return dict(cleaned)
+    except Exception:  # noqa: BLE001 — пусть Saby сам сообщит об ошибке
+        pass
+    return {}
+
+
+def _our_organization_row(session: Session, document: TransportDocument) -> dict[str, str]:
+    """Строка полей «Наша организация» из карточки/списка Saby."""
+    org = _our_organization_object(session, document)
+    info = org.get("СвЮЛ") if isinstance(org.get("СвЮЛ"), dict) else {}
+    if not info:
+        info = org.get("СвФЛ") if isinstance(org.get("СвФЛ"), dict) else {}
+    if not info:
+        return {}
+    return {
+        "контрагент_название": str(info.get("Название") or info.get("НазваниеПолное") or ""),
+        "контрагент_фио": " ".join(
+            part
+            for part in (
+                info.get("Фамилия"),
+                info.get("Имя"),
+                info.get("Отчество"),
+            )
+            if part
+        ),
+        "контрагент_инн": str(info.get("ИНН") or ""),
+        "контрагент_кпп": str(info.get("КПП") or ""),
+        "контрагент_огрн_огрнип": str(info.get("ОГРН") or info.get("ОГРНИП") or ""),
+        "контрагент_адрес": str(info.get("АдресЮридический") or info.get("Адрес") or ""),
+        "контрагент_телефон": str(org.get("Телефон") or ""),
+        "контрагент_роль": "Экспедитор",
+    }
 
 
 def _append_party_xml(
@@ -1247,6 +1326,9 @@ def _document_write_request(
         "Контрагент": party_of(recipient_row),
         "Вложение": attachments,
     }
+    our_org = _our_organization_object(session, document)
+    if our_org:
+        doc_params["НашаОрганизация"] = our_org
     if document.doc_type == "ETRN":
         doc_params["Грузоотправитель"] = party_of(client_row)
         doc_params["ТранспортнаяКомпания"] = party_of(carrier_row or recipient_row)

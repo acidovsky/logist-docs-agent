@@ -39,6 +39,20 @@ def fake_saby_send(monkeypatch):
             }
         if "ПодготовитьДействие" in method:
             return {"Этап": [{"Вложение": [{"Идентификатор": "att-1"}]}]}
+        if "СписокНашихОрганизаций" in method:
+            return {
+                "НашаОрганизация": [
+                    {
+                        "ДокументооборотПодключен": "Да",
+                        "Тип": "ЮЛ",
+                        "СвЮЛ": {
+                            "ИНН": "3665833368",
+                            "КПП": "366601001",
+                            "Название": "Тахион, ООО",
+                        },
+                    }
+                ]
+            }
         return {}
 
     monkeypatch.setattr(saby_import, "call_saby_method", fake_call)
@@ -124,6 +138,9 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     assert body["saby_doc_id"] == "fake-real-1"
     assert body["status"] == "created"  # черновик ещё не подписан/не принят
     assert calls == ["СБИС.ЗаписатьДокумент"]
+    document_params = params_seen[0]["Документ"]
+    assert document_params["НашаОрганизация"]["СвЮЛ"]["ИНН"] == "3665833368"
+    assert document_params["НашаОрганизация"]["СвЮЛ"]["КПП"] == "366601001"
 
     # В Saby уходит официальный XML ЗаказЗаявка (КНД 1110361, 5.01)
     # в формате Файл — не самодельный JSON.

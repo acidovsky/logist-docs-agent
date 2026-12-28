@@ -27,6 +27,20 @@ def fake_saby_calls(monkeypatch):
             }
         if "ПодготовитьДействие" in method:
             return {"Этап": [{"Вложение": [{"Идентификатор": "att-1"}]}]}
+        if "СписокНашихОрганизаций" in method:
+            return {
+                "НашаОрганизация": [
+                    {
+                        "ДокументооборотПодключен": "Да",
+                        "Тип": "ЮЛ",
+                        "СвЮЛ": {
+                            "ИНН": "3665833368",
+                            "КПП": "366601001",
+                            "Название": "Тахион, ООО",
+                        },
+                    }
+                ]
+            }
         return {}
 
     monkeypatch.setattr(saby_import, "call_saby_method", fake_call)
@@ -87,6 +101,7 @@ def test_cargo_sent_status_auto_sends_etrn(client, user_headers, fake_saby_calls
     assert moved.status_code == 200, moved.text
     assert fake_saby_calls == [
         "СБИС.СгенерироватьВложение",
+        "СБИС.СписокНашихОрганизаций",
         "СБИС.ЗаписатьДокумент",
         "СБИС.ПодготовитьДействие",
         "СБИС.ВыполнитьДействие",

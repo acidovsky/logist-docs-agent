@@ -240,12 +240,14 @@ export default function TransportDocumentsPanel({
   const [sendFeedback, setSendFeedback] = useState<{
     text: string
     documentId: number
+    kind?: 'success' | 'error'
   } | null>(null)
   // Результат отправки в Saby: предупреждения нашей проверки и ошибка Saby
-  // показываются раздельно (отправка с предупреждениями всё равно уходит).
+  // показываются раздельно рядом с кнопкой отправки конкретного документа.
   const [sendResult, setSendResult] = useState<{
     warnings: SendWarningItem[]
     sabyError: SabySendErrorInfo | null
+    documentId?: number
   } | null>(null)
   const [copiedDocId, setCopiedDocId] = useState<number | null>(null)
   // Летающий ярлычок синхронизации слева (как «Вопросы перед отправкой»):
@@ -395,33 +397,42 @@ export default function TransportDocumentsPanel({
       const warnings = data.send_warnings ?? []
       const sabyMessage = (data.send_message || '').trim()
       setSendResult(
-        warnings.length > 0 ? { warnings, sabyError: null } : null,
+        warnings.length > 0
+          ? { warnings, sabyError: null, documentId }
+          : null,
       )
       setSendFeedback({
         text: sabyMessage
           ? `Saby: ${sabyMessage}`
           : 'Запрос в Saby отправлен (ответ Saby без текста).',
         documentId,
+        kind: 'success',
       })
       refresh()
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, documentId) => {
       const parsed = parseSabySendError(getErrorDetail(err))
-      setSendFeedback(null)
       if (parsed) {
-        // Ошибка Saby показывается отдельным блоком «Ошибка Saby»
+        // Ошибка Saby показывается рядом с кнопкой отправки документа
         // вместе с предупреждениями нашей проверки.
         setError('')
+        setSendFeedback(null)
         setSendResult({
           warnings: parsed.warnings,
           sabyError: parsed,
+          documentId: parsed.documentId ?? documentId,
         })
         setSyncFeedback('')
         refresh()
       } else {
         setSendResult(null)
-        setError(getErrorMessage(err))
+        setError('')
+        setSendFeedback({
+          text: getErrorMessage(err),
+          documentId,
+          kind: 'error',
+        })
       }
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
@@ -440,29 +451,38 @@ export default function TransportDocumentsPanel({
       setError('')
       const warnings = data.send_warnings ?? []
       setSendResult(
-        warnings.length > 0 ? { warnings, sabyError: null } : null,
+        warnings.length > 0
+          ? { warnings, sabyError: null, documentId }
+          : null,
       )
       setSendFeedback({
         text: data.send_message || 'Черновик сохранён в Saby.',
         documentId,
+        kind: 'success',
       })
       refresh()
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, documentId) => {
       const parsed = parseSabySendError(getErrorDetail(err))
-      setSendFeedback(null)
       if (parsed) {
         setError('')
+        setSendFeedback(null)
         setSendResult({
           warnings: parsed.warnings,
           sabyError: parsed,
+          documentId: parsed.documentId ?? documentId,
         })
         setSyncFeedback('')
         refresh()
       } else {
         setSendResult(null)
-        setError(getErrorMessage(err))
+        setError('')
+        setSendFeedback({
+          text: getErrorMessage(err),
+          documentId,
+          kind: 'error',
+        })
       }
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
@@ -935,11 +955,63 @@ export default function TransportDocumentsPanel({
                       </div>
                       {latest && sendFeedback?.documentId === latest.id && (
                         <p
-                          role="status"
-                          className="mt-2 max-w-md rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium leading-snug text-emerald-800"
+                          role={sendFeedback.kind === 'error' ? 'alert' : 'status'}
+                          className={`mt-2 max-w-md rounded-lg border px-2.5 py-1.5 text-xs font-medium leading-snug ${
+                            sendFeedback.kind === 'error'
+                              ? 'border-red-300 bg-red-50 text-red-800'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          }`}
                         >
                           {sendFeedback.text}
                         </p>
+                      )}
+                      {latest && sendResult?.documentId === latest.id && (
+                        <div className="mt-2 max-w-md space-y-2" aria-live="polite">
+                          {sendResult.warnings.length > 0 && (
+                            <div
+                              role="status"
+                              className="rounded-lg border-2 border-amber-500 bg-amber-100 px-3 py-2 text-xs font-medium text-amber-950 shadow-sm"
+                            >
+                              <p className="font-semibold text-amber-950">
+                                ⚠ Предупреждения нашей проверки (отправку не блокируют)
+                              </p>
+                              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                                {sendResult.warnings.map((warning) => (
+                                  <li key={`${warning.field_key}-${warning.message}`}>
+                                    {warning.field_label ? `${warning.field_label}: ` : ''}
+                                    {warning.message}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {sendResult.sabyError && (
+                            <div
+                              role="alert"
+                              className="rounded border border-red-400 bg-red-50 px-3 py-2 text-xs text-red-900"
+                            >
+                              <p className="font-semibold">
+                                {sendResult.sabyError.status || 'Ошибка Saby'}
+                              </p>
+                              {sendResult.sabyError.message && (
+                                <p className="mt-0.5">{sendResult.sabyError.message}</p>
+                              )}
+                              {sendResult.sabyError.sabyMessage &&
+                                sendResult.sabyError.sabyMessage !== sendResult.sabyError.message && (
+                                  <p className="mt-0.5">
+                                    Текст ошибки Saby: {sendResult.sabyError.sabyMessage}
+                                  </p>
+                                )}
+                              {(sendErrorDocInfo || sendErrorFieldInfo) && (
+                                <p className="mt-0.5 text-red-800">
+                                  {sendErrorDocInfo && <span>Документ: {sendErrorDocInfo}</span>}
+                                  {sendErrorDocInfo && sendErrorFieldInfo && <span> · </span>}
+                                  {sendErrorFieldInfo && <span>Поле: {sendErrorFieldInfo}</span>}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -1232,58 +1304,6 @@ export default function TransportDocumentsPanel({
         >
           {syncFeedback}
         </p>
-      )}
-      {sendResult && (
-        <div className="mt-3 space-y-2" aria-live="polite">
-          {sendResult.warnings.length > 0 && (
-            <div
-              role="status"
-              className="rounded-lg border-2 border-amber-500 bg-amber-100 px-3 py-2 text-sm text-amber-950 shadow-sm"
-            >
-              <p className="font-semibold text-amber-950">
-                ⚠ Предупреждения нашей проверки (отправку не блокируют)
-              </p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 font-medium">
-                {sendResult.warnings.map((warning) => (
-                  <li key={`${warning.field_key}-${warning.message}`}>
-                    {warning.field_label ? `${warning.field_label}: ` : ''}
-                    {warning.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {sendSabyError && (
-            <div
-              role="alert"
-              className="rounded border border-orange-400 bg-orange-50 px-3 py-2 text-xs text-orange-950"
-            >
-              <p className="font-semibold">
-                {sendSabyError.status || 'Ошибка Saby'}
-              </p>
-              {sendSabyError.message && (
-                <p className="mt-0.5">{sendSabyError.message}</p>
-              )}
-              {sendSabyError.sabyMessage &&
-                sendSabyError.sabyMessage !== sendSabyError.message && (
-                  <p className="mt-0.5">
-                    Текст ошибки Saby: {sendSabyError.sabyMessage}
-                  </p>
-                )}
-              {(sendErrorDocInfo || sendErrorFieldInfo) && (
-                <p className="mt-0.5 text-orange-900">
-                  {sendErrorDocInfo && <span>Документ: {sendErrorDocInfo}</span>}
-                  {sendErrorDocInfo && sendErrorFieldInfo && (
-                    <span> · </span>
-                  )}
-                  {sendErrorFieldInfo && (
-                    <span>Поле: {sendErrorFieldInfo}</span>
-                  )}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
       )}
       {error && (
         <p className="mt-3 rounded bg-red-50 px-2 py-1 text-xs text-red-700">{error}</p>
