@@ -27,7 +27,7 @@ from .routers import users as users_router
 from .routers import validation_settings as validation_settings_router
 from .services import field_checklist
 from .services import saby_import as saby_import_service
-from .models import Deal, Role, Status, User, utcnow
+from .models import Deal, Role, Status, TransportDocument, User, utcnow
 
 
 def _migrate_document_tab_key() -> None:
@@ -79,6 +79,32 @@ def _ensure_admin_users() -> None:
         session.commit()
 
 
+def _backfill_empty_document_payloads() -> None:
+    """Заполнить пустой payload локальных транспортных документов.
+
+    Ранее созданные вручную ЭЗЗ/путевой/ПЭ/ЭР/договор получали payload={}
+    и в просмотре JSON были пустыми. Теперь снимок заказа строится при
+    создании, а уже существующие пустые документы чиним при старте.
+    """
+    from .services import transport as transport_service
+
+    with Session(engine) as session:
+        documents = session.exec(select(TransportDocument)).all()
+        changed = False
+        for document in documents:
+            if document.payload:
+                continue
+            fixed = transport_service.build_document_payload(
+                session, document.deal_id, document.doc_type
+            )
+            if fixed:
+                document.payload = fixed
+                session.add(document)
+                changed = True
+        if changed:
+            session.commit()
+
+
 def _saby_poll_loop(stop_event: threading.Event) -> None:
     """Раз в интервал (по умолчанию 60 сек.) обновлять ожидающие документы из Saby.
 
@@ -111,6 +137,7 @@ async def lifespan(app: FastAPI):
     create_db_and_tables()
     _migrate_document_tab_key()
     _normalize_deal_statuses()
+    _backfill_empty_document_payloads()
     _ensure_admin_users()
     stop_event = threading.Event()
     poll_thread = threading.Thread(

@@ -213,6 +213,39 @@ def test_import_forwarder_orders_is_idempotent_and_skips_existing(
     ) == 2
 
 
+def test_created_ezz_document_has_full_payload_from_pe(
+    client, user_headers, admin_headers, fake_saby
+):
+    assert _import(client, user_headers)["created"] == 2
+    deal = next(
+        d for d in _deals(client, user_headers)
+        if d.get("saby_doc_id") == "saby-pe-1"
+    )
+    created = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "EZZ"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    payload = created.json()["payload"]
+    assert payload, "созданный вручную ЭЗЗ не должен быть пустым"
+    # Ключевые поля заказа (как у ЭТрН).
+    assert payload["cargo"]["наименование"] == "Мебель"
+    assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
+    assert payload["unload_point"] == "г. Казань, ул. Выгрузочная, д. 2"
+    assert payload["counterparties"] == ["ООО Клиент"]
+    # Все строки всех вкладок, включая данные из поручения экспедитору.
+    assert payload["fields"]["cargo"][0]["масса_брутто"] == "150"
+    assert payload["fields"]["route"][0]["дата_выгрузки"] == "17.12.2026"
+    assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
+    assert payload["fields"]["counterparties"][0]["контрагент_название"] == "ООО Клиент"
+    # Связанный документ-источник (ПЭ) с реквизитами Saby.
+    pe_doc = next(doc for doc in payload["documents"] if doc["doc_type"] == "PE")
+    assert pe_doc["saby"]["id"] == "saby-pe-1"
+    assert pe_doc["saby"]["regulation"] == "Поручение экспедитору"
+    assert payload["deal"]["title"] == deal["title"]
+
+
 def test_existing_pe_document_in_deal_prevents_new_deal(
     client, user_headers, fake_saby, db_session
 ):

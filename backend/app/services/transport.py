@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from sqlmodel import Session, select
 
-from ..field_schema import SYSTEM_FIELD
+from ..field_schema import FIELD_TABS, SYSTEM_FIELD
 from ..models import (
     Deal,
     DealFields,
@@ -276,6 +276,92 @@ def build_payload(session: Session, deal_id: int) -> dict[str, Any]:
             for row in counterparties
         ],
     }
+
+
+def build_document_payload(
+    session: Session, deal_id: int, doc_type: str = ""
+) -> dict[str, Any]:
+    """Полный снимок заказа для внутреннего транспортного документа.
+
+    Используется для ЭЗЗ/путевого/ПЭ/ЭР/договора, чтобы созданный вручную
+    документ не был пустым: в payload попадают ключевые поля, все строки
+    всех вкладок (включая данные из поручения экспедитору: контрагенты,
+    груз, маршрут, требования к транспорту) и сведения о связанных
+    документах заказа (например, входящем ПЭ из Saby).
+    """
+    payload = build_payload(session, deal_id)
+    route_rows = _tab_rows(session, deal_id, "route")
+    if route_rows and not payload.get("unload_point"):
+        payload["unload_point"] = route_rows[0].get("точка_выгрузки", "")
+
+    deal = session.get(Deal, deal_id)
+    if deal is not None:
+        payload["deal"] = {
+            "id": deal.id,
+            "title": deal.title,
+            "number": deal.number,
+            "source": deal.source,
+            "saby_doc_id": deal.saby_doc_id,
+            "carrier_type": deal.carrier_type,
+            "has_expeditor": deal.has_expeditor,
+            "expeditor_side": deal.expeditor_side,
+        }
+
+    fields: dict[str, list[dict[str, str]]] = {}
+    for tab in FIELD_TABS:
+        tab_rows: list[dict[str, str]] = []
+        for row in _tab_rows(session, deal_id, tab["key"]):
+            cleaned = {
+                key: value
+                for key, value in row.items()
+                if key not in ("_row_id", SYSTEM_FIELD)
+                and str(value or "").strip()
+            }
+            if cleaned:
+                tab_rows.append(cleaned)
+        if tab_rows:
+            fields[tab["key"]] = tab_rows
+    payload["fields"] = fields
+
+    documents = session.exec(
+        select(TransportDocument)
+        .where(TransportDocument.deal_id == deal_id)
+        .order_by(TransportDocument.created_at, TransportDocument.id)
+    ).all()
+    linked: list[dict[str, Any]] = []
+    for document in documents:
+        if doc_type and document.doc_type == doc_type and not document.saby_doc_id:
+            # Сам создаваемый локальный документ (если он уже в сессии) не
+            # дублируем в списке источников.
+            continue
+        info: dict[str, Any] = {
+            "id": document.id,
+            "doc_type": document.doc_type,
+            "number": document.number,
+            "status": document.status,
+        }
+        doc_payload = document.payload if isinstance(document.payload, dict) else {}
+        saby = doc_payload.get("saby")
+        if isinstance(saby, dict):
+            info["saby"] = {
+                key: saby[key]
+                for key in (
+                    "id",
+                    "number",
+                    "date",
+                    "state",
+                    "regulation",
+                    "direction",
+                    "type_name",
+                    "party_inn",
+                    "party_name",
+                )
+                if saby.get(key)
+            }
+        linked.append(info)
+    if linked:
+        payload["documents"] = linked
+    return payload
 
 
 def _unload_targets(session: Session, deal_id: int) -> list[dict[str, Any]]:
