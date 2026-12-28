@@ -15,7 +15,12 @@ from typing import Any, Optional
 
 from sqlmodel import Session, select
 
-from ..field_schema import FIELD_TABS, SYSTEM_FIELD
+from ..field_schema import (
+    FIELD_TABS,
+    SYSTEM_FIELD,
+    assert_ascii_json_keys,
+    field_key_en,
+)
 from ..models import (
     Deal,
     DealFields,
@@ -278,6 +283,56 @@ def build_payload(session: Session, deal_id: int) -> dict[str, Any]:
     }
 
 
+def _translate_etrn_field_key(key: str) -> str:
+    """Перевести ключ снимка ЭТрН в английский вид (cargo.name, cgo:0:name)."""
+    text = str(key)
+    if "." in text:
+        tab, field = text.split(".", 1)
+        return f"{tab}.{field_key_en(field)}"
+    parts = text.split(":")
+    if len(parts) == 3:
+        code, index, field = parts
+        return f"{code}:{index}:{field_key_en(field)}"
+    return field_key_en(text)
+
+
+def normalize_document_payload_keys(payload: dict[str, Any]) -> dict[str, Any]:
+    """Оставить в JSON-документе только английские (латинские) имена полей.
+
+    Значения полей (текст, адреса, суммы) могут быть на русском — переводим
+    только ключи: cargo, rows во fields и снимок полей ЭТрН в saby.
+    """
+    result = dict(payload)
+    cargo = result.get("cargo")
+    if isinstance(cargo, dict):
+        result["cargo"] = {field_key_en(key): value for key, value in cargo.items()}
+    fields = result.get("fields")
+    if isinstance(fields, dict):
+        normalized: dict[str, Any] = {}
+        for tab, rows in fields.items():
+            if isinstance(rows, list):
+                normalized[tab] = [
+                    (
+                        {field_key_en(key): value for key, value in row.items()}
+                        if isinstance(row, dict)
+                        else row
+                    )
+                    for row in rows
+                ]
+            else:
+                normalized[tab] = rows
+        result["fields"] = normalized
+    saby = result.get("saby")
+    if isinstance(saby, dict) and isinstance(saby.get("etrn_fields"), dict):
+        new_saby = dict(saby)
+        new_saby["etrn_fields"] = {
+            _translate_etrn_field_key(key): value
+            for key, value in saby["etrn_fields"].items()
+        }
+        result["saby"] = new_saby
+    return result
+
+
 def build_document_payload(
     session: Session, deal_id: int, doc_type: str = ""
 ) -> dict[str, Any]:
@@ -361,6 +416,9 @@ def build_document_payload(
         linked.append(info)
     if linked:
         payload["documents"] = linked
+    payload = normalize_document_payload_keys(payload)
+    # Страховка: имена полей JSON/вложения — только латиница.
+    assert_ascii_json_keys(payload)
     return payload
 
 
@@ -386,12 +444,13 @@ def refresh_document_payload_snapshot(
     существующие поля (у каждого ЭТрН своя точка выгрузки) — только
     добавляем недостающие ключи. Возвращает True, если payload изменился.
     """
-    payload = dict(document.payload or {})
+    original = dict(document.payload or {})
+    payload = normalize_document_payload_keys(original)
     snapshot = build_document_payload(
         session, document.deal_id, document.doc_type
     )
     allow_overwrite = overwrite and document.doc_type != "ETRN"
-    changed = False
+    changed = payload != original
     for key, value in snapshot.items():
         if key in _SABY_PAYLOAD_KEYS:
             continue

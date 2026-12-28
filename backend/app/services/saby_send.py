@@ -13,6 +13,7 @@
 
 import base64
 import datetime as dt
+import json
 import re
 from typing import Any, Optional
 
@@ -120,37 +121,27 @@ def _counterparty(
 
 
 def _summary_attachment(session: Session, document: TransportDocument) -> tuple[str, str]:
-    """Имя файла и текст вложения-сводки заказа (cp1251 → base64)."""
-    deal = session.get(Deal, document.deal_id)
-    snapshot = transport.build_payload(session, document.deal_id)
-    label = TRANSPORT_DOC_LABELS.get(document.doc_type, document.doc_type)
-    number = document.number or str(document.id)
-    lines = [
-        f"{label} № {number}",
-        f"Заказ: {deal.title if deal else ''} (№ {deal.number if deal else ''})",
-        f"Перевозчик: {snapshot.get('carrier_name', '')} {snapshot.get('carrier_phone', '')}",
-        f"ТС: {snapshot.get('vehicle', '')}",
-        f"Загрузка: {snapshot.get('load_point', '')} ({snapshot.get('load_date', '')})",
-        f"Выгрузка: {snapshot.get('unload_date', '')}",
-        f"Груз: {(snapshot.get('cargo') or {}).get('наименование', '')}",
-        f"Контрагенты: {', '.join(snapshot.get('counterparties') or [])}",
-    ]
-    # Все записи всех разделов заказа (включая добавленные вручную вторую
-    # и третью), чтобы сводка не теряла дополнительные строки.
-    from ..field_schema import FIELD_TABS
+    """Имя файла и JSON-снимок заказа для вложения Saby (UTF-8 → base64).
 
-    for tab in FIELD_TABS:
-        for index, row in enumerate(transport._tab_rows(session, document.deal_id, tab["key"]), 1):
-            fields = [
-                f"{key}: {value}"
-                for key, value in sorted(row.items())
-                if key != "_row_id" and str(value or "").strip()
-            ]
-            if fields:
-                lines.append(f"{tab['label']} · запись {index}: " + "; ".join(fields))
-    text = "\n".join(line for line in lines if line.strip())
-    encoded = base64.b64encode(text.encode("cp1251", errors="replace")).decode()
-    return f"{document.doc_type}_{number}.txt", encoded
+    Имена полей — только английские (ключи JSON), значения могут быть на
+    русском. В JSON попадают все заполненные поля всех разделов заказа.
+    """
+    number = document.number or str(document.id)
+    payload = transport.build_document_payload(
+        session, document.deal_id, document.doc_type
+    )
+    payload["document"] = {
+        "id": document.id,
+        "doc_type": document.doc_type,
+        "number": document.number,
+        "status": document.status,
+    }
+    from ..field_schema import assert_ascii_json_keys
+
+    assert_ascii_json_keys(payload)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    encoded = base64.b64encode(text.encode("utf-8")).decode()
+    return f"{document.doc_type}_{number}.json", encoded
 
 
 def etrn_precheck_warnings(
@@ -632,7 +623,11 @@ def _document_write_request(
         attachments = _generate_etrn_attachment(session, document)
     else:
         filename, encoded = _summary_attachment(session, document)
-        attachments = [{"Имя": filename, "ДвоичныеДанные": encoded}]
+        # Saby принимает вложение только в формате {"Файл": {...}};
+        # плоский объект {"Имя", "ДвоичныеДанные"} Saby молча игнорировал.
+        attachments = [
+            {"Файл": {"Имя": filename, "ДвоичныеДанные": encoded}}
+        ]
     doc_params: dict[str, Any] = {
         "Тип": saby_type,
         "Регламент": {"Название": regulation_name},

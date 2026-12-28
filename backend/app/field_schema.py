@@ -34,6 +34,117 @@ def normalize_person_name(value: str) -> str:
     )
 
 
+# Английские имена полей для JSON-документов и идентификаторов ИнфПол.
+# Значения полей могут быть на русском, но имена полей — только латиница.
+FIELD_KEY_EN: dict[str, str] = {
+    "id_трн": "trn_id",
+    # Перевозки
+    "номер_трн": "trn_number",
+    "дата_трн": "trn_date",
+    "дата_создания": "created_date",
+    "направление": "direction",
+    "статус": "status",
+    "тип_титула": "title_type",
+    "последнее_действие": "last_action",
+    # Контрагенты
+    "контрагент_роль": "role",
+    "контрагент_тип_лица": "person_type",
+    "контрагент_название": "name",
+    "контрагент_инн": "inn",
+    "контрагент_кпп": "kpp",
+    "контрагент_огрн_огрнип": "ogrn",
+    "контрагент_фио": "full_name",
+    "контрагент_адрес": "address",
+    "контрагент_телефон": "phone",
+    "контрагент_оператор_эдо": "edo_operator",
+    # Водители
+    "Водитель_фио": "driver_name",
+    "Водитель_инн": "driver_inn",
+    "Водитель_телефон": "driver_phone",
+    "ву_серия_номер": "license_number",
+    "дата_выдачи_ву": "license_issue_date",
+    "паспорт_серия_номер": "passport_number",
+    "признак": "attribute",
+    # Требования к транспорту и транспорт
+    "тип": "type",
+    "тип_тс": "vehicle_type",
+    "грузоподъемность": "capacity",
+    "объем_кузова": "body_volume",
+    "вин": "vin",
+    "госномер": "plate_number",
+    "марка": "brand",
+    "стс_машина": "sts_vehicle",
+    "стс_прицеп": "sts_trailer",
+    "тип_владения": "ownership_type",
+    # Груз
+    "наименование": "name",
+    "объем": "volume",
+    "количество_мест": "places",
+    "вид_тары": "package_type",
+    "масса_брутто": "gross_weight",
+    "масса_нетто": "net_weight",
+    "габариты": "dimensions",
+    "состояние_груза": "cargo_condition",
+    "способ_упаковки": "packing_method",
+    # Маршрут
+    "точка_загрузки": "loading_point",
+    "точка_выгрузки": "unloading_point",
+    "дата_погрузки": "loading_date",
+    "дата_выгрузки": "unloading_date",
+    "широта_загрузки": "loading_latitude",
+    "долгота_загрузки": "loading_longitude",
+    "широта_выгрузки": "unloading_latitude",
+    "долгота_выгрузки": "unloading_longitude",
+    # Стоимость
+    "стоимость_тип_операции": "operation_type",
+    "стоимость_сумма_без_ндс": "amount_net",
+    "стоимость_сумма_с_ндс": "amount_gross",
+    "стоимость_сумма_ндс": "vat_amount",
+    "стоимость_валюта": "currency",
+    "стоимость_расчетный_счет": "bank_account",
+    "стоимость_бик": "bank_bik",
+    "стоимость_банк": "bank_name",
+    "стоимость_статус_согласования": "approval_status",
+    "стоимость_комментарий": "comment",
+    # События
+    "дата_время": "event_datetime",
+    "тип_события": "event_type",
+    "действие": "action",
+    "исполнитель": "executor",
+    "комментарий": "event_comment",
+    "состояние": "state",
+}
+
+
+def field_key_en(key: str) -> str:
+    """Английское имя поля для JSON и ИнфПол (только латиница)."""
+    return FIELD_KEY_EN.get(str(key), str(key))
+
+
+def has_cyrillic(value: object) -> bool:
+    """Есть ли в строке кириллица (для проверки имён полей JSON)."""
+    return any(
+        "а" <= char.lower() <= "я" or char == "ё" for char in str(value)
+    )
+
+
+def assert_ascii_json_keys(value: object, path: str = "") -> None:
+    """Проверить, что все ключи JSON-объекта — латиница (значения любые).
+
+    Бросает ValueError с путём к полю, чтобы русское имя поля не попало
+    в JSON-документ или вложение для Saby.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if has_cyrillic(key):
+                where = f"{path}.{key}" if path else str(key)
+                raise ValueError(f"Русское имя поля JSON: {where}")
+            assert_ascii_json_keys(item, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            assert_ascii_json_keys(item, f"{path}[{index}]")
+
+
 def make_label(key: str) -> str:
     """Сформировать подпись поля из его ключа."""
     if key in LABEL_OVERRIDES:

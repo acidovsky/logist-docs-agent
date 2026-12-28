@@ -145,7 +145,7 @@ function humanSyncText(text: string): string {
 
 // Ключ ошибки синхронизации → путь в подготовленном JSON документа.
 const SYNC_FIELD_PATH: Record<string, string> = {
-  наименование: 'cargo.наименование',
+  наименование: 'cargo.name',
   точка_загрузки: 'load_point',
   точка_выгрузки: 'unload_point',
   дата_погрузки: 'load_date',
@@ -160,7 +160,7 @@ const SYNC_FIELD_PATH: Record<string, string> = {
 // они не блокируют — запрос всё равно уходит в Saby.
 const ETRN_REQUIRED_PATHS = [
   'carrier_name',
-  'cargo.наименование',
+  'cargo.name',
   'load_point',
   'unload_point',
   'load_date',

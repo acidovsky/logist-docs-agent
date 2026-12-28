@@ -36,12 +36,20 @@ TAB_CODES: dict[str, str] = {
     "events": "evt",
 }
 CODE_TO_TAB = {code: tab for tab, code in TAB_CODES.items()}
-INF_POL_PREFIX = "ДЗ:"
+# Идентификаторы ИнфПол — только латиница/цифры; старый русский префикс
+# «ДЗ:» читаем для совместимости со старыми вложениями XML.
+INF_POL_PREFIX = "DZ:"
+LEGACY_INF_POL_PREFIX = "ДЗ:"
 
 
 def inf_pol_key(tab: str, index: int, field_key: str) -> str:
     """Идентификатор информационного поля для записи вкладки/строки/поля."""
-    return f"{INF_POL_PREFIX}{TAB_CODES.get(tab, tab)}:{index}:{field_key}"
+    from ..field_schema import field_key_en
+
+    return (
+        f"{INF_POL_PREFIX}{TAB_CODES.get(tab, tab)}:"
+        f"{index}:{field_key_en(field_key)}"
+    )
 
 
 def inf_pol_entries(session: Any, deal_id: int) -> list[dict[str, Any]]:
@@ -117,7 +125,7 @@ MAPPED_FIELDS: list[tuple[str, str, str, str, str]] = [
 # Дополняем явный список всеми остальными полями схемы: раз все записи
 # уходят в ИнфПол, сверять можно каждое заполненное поле заказа, а не только
 # поля титула Т1.
-from ..field_schema import FIELD_TABS, SYSTEM_FIELD, make_label
+from ..field_schema import FIELD_TABS, SYSTEM_FIELD, field_key_en, make_label
 
 _EXPLICIT_FIELDS = {
     (tab, field_key): (label, etrn_key, kind)
@@ -243,9 +251,10 @@ def _put(
     text = str(value or "").strip()
     if not text:
         return
-    result[f"{TAB_CODES[tab]}:{index}:{field_key}"] = text
+    key = field_key_en(field_key)
+    result[f"{TAB_CODES[tab]}:{index}:{key}"] = text
     if index == 0:
-        flat = f"{tab}.{field_key}"
+        flat = f"{tab}.{key}"
         if flat not in result:
             result[flat] = text
 
@@ -381,9 +390,14 @@ def parse_etrn_xml(data: bytes) -> dict[str, str]:
         if _local(element.tag) != "ТекстИнф":
             continue
         ident = _attr(element, "Идентиф")
-        if not ident.startswith(INF_POL_PREFIX):
+        prefix = ""
+        for candidate in (INF_POL_PREFIX, LEGACY_INF_POL_PREFIX):
+            if ident.startswith(candidate):
+                prefix = candidate
+                break
+        if not prefix:
             continue
-        parts = ident[len(INF_POL_PREFIX):].split(":", 2)
+        parts = ident[len(prefix):].split(":", 2)
         if len(parts) != 3:
             continue
         code, index_text, field_key = parts
@@ -586,11 +600,23 @@ def reconcile_etrn_fields(
                 local_norm = _normalize(local, kind)
                 if not local_norm:
                     continue
-                indexed_key = f"{TAB_CODES[tab]}:{index}:{field_key}"
-                etrn = str(etrn_fields.get(indexed_key) or "").strip()
+                key_en = field_key_en(field_key)
+                indexed_key = f"{TAB_CODES[tab]}:{index}:{key_en}"
+                legacy_indexed = f"{TAB_CODES[tab]}:{index}:{field_key}"
+                etrn = str(
+                    etrn_fields.get(indexed_key)
+                    or etrn_fields.get(legacy_indexed)
+                    or ""
+                ).strip()
                 if not etrn and index == 0:
-                    # Старые снимки ЭТрН хранили только плоские ключи первой строки.
-                    etrn = str(etrn_fields.get(etrn_key) or "").strip()
+                    # Старые снимки ЭТрН хранили плоские ключи с русскими
+                    # именами полей (cargo.наименование и т.п.).
+                    etrn = str(
+                        etrn_fields.get(f"{tab}.{key_en}")
+                        or etrn_fields.get(etrn_key)
+                        or etrn_fields.get(f"{tab}.{field_key}")
+                        or ""
+                    ).strip()
                 etrn_norm = _normalize(etrn, kind)
                 if not etrn_norm:
                     status = "missing"

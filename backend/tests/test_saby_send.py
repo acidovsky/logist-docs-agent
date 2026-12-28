@@ -75,7 +75,7 @@ def _deal_with_counterparty(client, headers) -> dict:
 
 
 def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
-    calls, _params = fake_saby_send
+    calls, params_seen = fake_saby_send
     """ЭЗЗ: документ реально создаётся в Saby черновиком — это успех, не ошибка."""
     deal = _deal_with_counterparty(client, user_headers)
     created_doc = client.post(
@@ -95,6 +95,23 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     assert body["saby_doc_id"] == "fake-real-1"
     assert body["status"] == "created"  # черновик ещё не подписан/не принят
     assert calls == ["СБИС.ЗаписатьДокумент"]
+
+    # Вложение уходит в Saby в формате Файл (иначе Saby его игнорирует),
+    # внутри — JSON с английскими ключами и данными заказа.
+    attachment = params_seen[0]["Документ"]["Вложение"][0]
+    assert "Файл" in attachment
+    assert attachment["Файл"]["Имя"].endswith(".json")
+    import base64
+    import json
+
+    json_payload = json.loads(
+        base64.b64decode(attachment["Файл"]["ДвоичныеДанные"]).decode("utf-8")
+    )
+    assert json_payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
+    assert all(
+        not any("а" <= ch.lower() <= "я" or ch == "ё" for ch in key)
+        for key in json_payload
+    )
 
     docs = client.get(
         f"/api/deals/{deal['id']}/transport-documents", headers=user_headers

@@ -337,18 +337,23 @@ def test_parse_etrn_xml_reads_cargo_driver_and_vehicle():
   <СвГП><АдресДостГр><АдресИнф АдрТекст="Казань"/></АдресДостГр></СвГП>
 </СодИнфГО></Документ></Файл>"""
     fields = parse_etrn_xml(xml.encode("cp1251"))
-    assert fields["cargo.наименование"] == "Мебель"
-    assert fields["cargo.количество_мест"] == "8"
-    assert fields["cargo.масса_брутто"] == "1.5"
-    assert fields["cargo.габариты"] == "2 × 1.5 × 1"
-    assert fields["drivers.Водитель_фио"] == "Баранов Андрей Алексеевич"
-    assert fields["drivers.ву_серия_номер"] == "52 21 386478"
-    assert fields["drivers.дата_выдачи_ву"] == "04.12.2014"
-    assert fields["vehicles.госномер"] == "А123ВС77"
-    assert fields["vehicles.тип_тс"] == "тент"
-    assert fields["route.точка_загрузки"] == "Москва"
-    assert fields["route.точка_выгрузки"] == "Казань"
-    assert fields["route.дата_погрузки"] == "17.12.2026"
+    assert fields["cargo.name"] == "Мебель"
+    assert fields["cargo.places"] == "8"
+    assert fields["cargo.gross_weight"] == "1.5"
+    assert fields["cargo.dimensions"] == "2 × 1.5 × 1"
+    assert fields["drivers.driver_name"] == "Баранов Андрей Алексеевич"
+    assert fields["drivers.license_number"] == "52 21 386478"
+    assert fields["drivers.license_issue_date"] == "04.12.2014"
+    assert fields["vehicles.plate_number"] == "А123ВС77"
+    assert fields["vehicles.vehicle_type"] == "тент"
+    assert fields["route.loading_point"] == "Москва"
+    assert fields["route.unloading_point"] == "Казань"
+    assert fields["route.loading_date"] == "17.12.2026"
+    # Имена полей в снимке — только латиница.
+    assert all(
+        not any("а" <= ch.lower() <= "я" or ch == "ё" for ch in key)
+        for key in fields
+    )
 
 
 def test_failed_draft_sync_keeps_badge_and_records_error(
@@ -510,11 +515,16 @@ def test_etrn_substitution_includes_all_additional_rows(client, user_headers, fa
         item["ТекстИнф"][0]["Идентиф"]: item["ТекстИнф"][0]["Значение"]
         for item in inf_go.get("ИнфПол", [])
     }
-    assert inf_pol["ДЗ:drv:0:Водитель_фио"] == "Баранов Андрей Алексеевич"
-    assert inf_pol["ДЗ:drv:1:Водитель_фио"] == "Иванов Иван Иванович"
-    assert inf_pol["ДЗ:cgo:1:наименование"] == "Офисные стулья"
-    assert inf_pol["ДЗ:veh:0:госномер"] == "Б123ВС77"
-    assert inf_pol["ДЗ:rte:0:точка_выгрузки"] == "Тула"
+    assert inf_pol["DZ:drv:0:driver_name"] == "Баранов Андрей Алексеевич"
+    assert inf_pol["DZ:drv:1:driver_name"] == "Иванов Иван Иванович"
+    assert inf_pol["DZ:cgo:1:name"] == "Офисные стулья"
+    assert inf_pol["DZ:veh:0:plate_number"] == "Б123ВС77"
+    assert inf_pol["DZ:rte:0:unloading_point"] == "Тула"
+    # Идентификаторы ИнфПол — только латиница/цифры.
+    assert all(
+        not any("а" <= ch.lower() <= "я" or ch == "ё" for ch in key)
+        for key in inf_pol
+    )
 
 
 def test_parse_etrn_xml_reads_multiple_rows_and_inf_pol():
@@ -532,17 +542,18 @@ def test_parse_etrn_xml_reads_multiple_rows_and_inf_pol():
   <СвВодит ИННФЛ="770000000000">
     <ФИО Фамилия="Иванов" Имя="Иван" Отчество="Иванович"/>
   </СвВодит>
-  <ИнфПол><ТекстИнф Идентиф="ДЗ:veh:1:госномер" Значение="Б123ВС77"/></ИнфПол>
+  <ИнфПол><ТекстИнф Идентиф="DZ:veh:1:plate_number" Значение="Б123ВС77"/></ИнфПол>
+  <!-- Старый идентификатор с «ДЗ:» и русским полем тоже читаем. -->
   <ИнфПол><ТекстИнф Идентиф="ДЗ:rte:1:точка_выгрузки" Значение="Тула"/></ИнфПол>
 </СодИнфГО></Документ></Файл>"""
     fields = parse_etrn_xml(xml.encode("cp1251"))
-    assert fields["cargo.наименование"] == "Мебель"
-    assert fields["cgo:1:наименование"] == "Офисные стулья"
-    assert fields["cgo:1:количество_мест"] == "3"
-    assert fields["drivers.Водитель_фио"] == "Баранов Андрей Алексеевич"
-    assert fields["drv:1:Водитель_фио"] == "Иванов Иван Иванович"
-    assert fields["veh:1:госномер"] == "Б123ВС77"
-    assert fields["rte:1:точка_выгрузки"] == "Тула"
+    assert fields["cargo.name"] == "Мебель"
+    assert fields["cgo:1:name"] == "Офисные стулья"
+    assert fields["cgo:1:places"] == "3"
+    assert fields["drivers.driver_name"] == "Баранов Андрей Алексеевич"
+    assert fields["drv:1:driver_name"] == "Иванов Иван Иванович"
+    assert fields["veh:1:plate_number"] == "Б123ВС77"
+    assert fields["rte:1:unloading_point"] == "Тула"
 
 
 def test_reconciliation_checks_every_row(client, user_headers, db_session):

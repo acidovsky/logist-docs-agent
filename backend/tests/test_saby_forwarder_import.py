@@ -1,5 +1,9 @@
 """Импорт новых поручений экспедитору из Saby как заказов."""
 
+import base64
+import json
+import re
+
 import pytest
 
 from app.services import saby_import
@@ -202,11 +206,11 @@ def test_generated_etrn_and_manual_documents_contain_all_order_fields(
         )
         assert created.status_code == 201, created.text
         payload = created.json()["payload"]
-        assert payload["cargo"]["наименование"] == "Мебель"
+        assert payload["cargo"]["name"] == "Мебель"
         assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
-        assert payload["fields"]["cargo"][0]["масса_брутто"] == "150"
-        assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
-        assert payload["fields"]["counterparties"][0]["контрагент_название"] == "ООО Клиент"
+        assert payload["fields"]["cargo"][0]["gross_weight"] == "150"
+        assert payload["fields"]["vehicle_requirements"][0]["vehicle_type"] == "тент"
+        assert payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
 
     generated = client.post(
         f"/api/deals/{deal_id}/transport-documents/generate-etrn",
@@ -215,14 +219,14 @@ def test_generated_etrn_and_manual_documents_contain_all_order_fields(
     assert generated.status_code == 200, generated.text
     etrn = next(doc for doc in generated.json() if doc["doc_type"] == "ETRN")
     payload = etrn["payload"]
-    assert payload["cargo"]["наименование"] == "Мебель"
+    assert payload["cargo"]["name"] == "Мебель"
     assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
     assert payload["unload_point"] == "г. Казань, ул. Выгрузочная, д. 2"
-    assert payload["fields"]["cargo"][0]["наименование"] == "Мебель"
-    assert payload["fields"]["route"][0]["точка_выгрузки"] == (
+    assert payload["fields"]["cargo"][0]["name"] == "Мебель"
+    assert payload["fields"]["route"][0]["unloading_point"] == (
         "г. Казань, ул. Выгрузочная, д. 2"
     )
-    assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
+    assert payload["fields"]["vehicle_requirements"][0]["vehicle_type"] == "тент"
     assert any(doc["doc_type"] == "PE" for doc in payload["documents"])
 
 
@@ -311,20 +315,108 @@ def test_created_ezz_document_has_full_payload_from_pe(
     payload = created.json()["payload"]
     assert payload, "созданный вручную ЭЗЗ не должен быть пустым"
     # Ключевые поля заказа (как у ЭТрН).
-    assert payload["cargo"]["наименование"] == "Мебель"
+    assert payload["cargo"]["name"] == "Мебель"
     assert payload["load_point"] == "г. Москва, ул. Складская, д. 1"
     assert payload["unload_point"] == "г. Казань, ул. Выгрузочная, д. 2"
     assert payload["counterparties"] == ["ООО Клиент"]
     # Все строки всех вкладок, включая данные из поручения экспедитору.
-    assert payload["fields"]["cargo"][0]["масса_брутто"] == "150"
-    assert payload["fields"]["route"][0]["дата_выгрузки"] == "17.12.2026"
-    assert payload["fields"]["vehicle_requirements"][0]["тип_тс"] == "тент"
-    assert payload["fields"]["counterparties"][0]["контрагент_название"] == "ООО Клиент"
+    assert payload["fields"]["cargo"][0]["gross_weight"] == "150"
+    assert payload["fields"]["route"][0]["unloading_date"] == "17.12.2026"
+    assert payload["fields"]["vehicle_requirements"][0]["vehicle_type"] == "тент"
+    assert payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
     # Связанный документ-источник (ПЭ) с реквизитами Saby.
     pe_doc = next(doc for doc in payload["documents"] if doc["doc_type"] == "PE")
     assert pe_doc["saby"]["id"] == "saby-pe-1"
     assert pe_doc["saby"]["regulation"] == "Поручение экспедитору"
     assert payload["deal"]["title"] == deal["title"]
+
+
+def _assert_ascii_keys(value, path: str = "") -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            assert not re.search(r"[А-Яа-яЁё]", str(key)), (
+                f"русское имя поля JSON: {path}.{key}"
+            )
+            _assert_ascii_keys(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _assert_ascii_keys(item, f"{path}[{index}]")
+
+
+def test_all_schema_fields_have_english_json_names():
+    from app.field_schema import (
+        FIELD_KEY_EN,
+        FIELD_TABS,
+        SYSTEM_FIELD,
+        assert_ascii_json_keys,
+    )
+
+    for tab in FIELD_TABS:
+        for field in tab["fields"]:
+            if field["key"] == SYSTEM_FIELD:
+                continue
+            assert field["key"] in FIELD_KEY_EN, field["key"]
+    for key, english in FIELD_KEY_EN.items():
+        assert re.fullmatch(r"[a-z0-9_]+", english), (key, english)
+    # Проверка ловит русские имена полей, но разрешает русские значения.
+    assert_ascii_json_keys({"name": "Мебель", "fields": {"cargo": [{"name": "Мебель"}]}})
+    with pytest.raises(ValueError):
+        assert_ascii_json_keys({"наименование": "Мебель"})
+
+
+def test_document_json_and_saby_attachment_have_ascii_field_names(
+    client, user_headers, admin_headers, fake_saby, db_session
+):
+    from app.models import TransportDocument
+    from app.services import saby_send
+
+    assert _import(client, user_headers)["created"] == 2
+    deal = next(
+        d for d in _deals(client, user_headers)
+        if d.get("saby_doc_id") == "saby-pe-1"
+    )
+    deal_id = deal["id"]
+
+    created_docs = []
+    for doc_type in ("EZZ", "PE", "ER", "EPL"):
+        response = client.post(
+            f"/api/deals/{deal_id}/transport-documents",
+            json={"doc_type": doc_type},
+            headers=admin_headers,
+        )
+        assert response.status_code == 201, response.text
+        created_docs.append(response.json())
+    generated = client.post(
+        f"/api/deals/{deal_id}/transport-documents/generate-etrn",
+        headers=admin_headers,
+    )
+    assert generated.status_code == 200, generated.text
+    created_docs.extend(generated.json())
+
+    for document in created_docs:
+        payload = document["payload"]
+        _assert_ascii_keys(payload)
+        # Значения при этом могут быть на русском.
+        assert payload["cargo"]["name"] == "Мебель"
+        assert payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
+
+    # Вложение для Saby — JSON с английскими ключами и в формате Файл.
+    ezz = next(doc for doc in created_docs if doc["doc_type"] == "EZZ")
+    ezz_row = db_session.get(TransportDocument, ezz["id"])
+    filename, encoded = saby_send._summary_attachment(db_session, ezz_row)
+    assert filename.endswith(".json")
+    attachment_payload = json.loads(base64.b64decode(encoded).decode("utf-8"))
+    _assert_ascii_keys(attachment_payload)
+    assert attachment_payload["cargo"]["name"] == "Мебель"
+    assert attachment_payload["fields"]["vehicle_requirements"][0]["vehicle_type"] == "тент"
+
+    _params, _recipient = saby_send._document_write_request(db_session, ezz_row)
+    file_info = _params["Вложение"][0]["Файл"]
+    assert file_info["Имя"].endswith(".json")
+    doc_payload = json.loads(
+        base64.b64decode(file_info["ДвоичныеДанные"]).decode("utf-8")
+    )
+    _assert_ascii_keys(doc_payload)
 
 
 def test_existing_pe_document_in_deal_prevents_new_deal(
