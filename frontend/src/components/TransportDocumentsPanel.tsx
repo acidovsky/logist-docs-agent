@@ -563,10 +563,15 @@ export default function TransportDocumentsPanel({
     }
   }
 
-  // Один клик: открыть правую панель и сразу подтянуть QR из Saby.
+  // Один клик: открыть правую панель, а для ЭТрН сразу подтянуть QR из Saby.
   function openDocument(document: TransportDocumentItem): void {
     setDrawerDocId(document.id)
-    if (!qrByDocument[document.id]) void handleQr(document)
+    if (
+      document.doc_type === 'ETRN' &&
+      !qrByDocument[document.id]
+    ) {
+      void handleQr(document)
+    }
   }
 
   const requiredTypes = scenarioQuery.data?.required_types ?? []
@@ -920,7 +925,7 @@ export default function TransportDocumentsPanel({
                             {syncMutation.isPending ? '⏳ Загружаем' : 'Загрузить'}
                           </button>
                         )}
-                        {latest && (
+                        {latest && type === 'ETRN' && (
                           <button
                             type="button"
                             onClick={() => openDocument(latest)}
@@ -1550,29 +1555,31 @@ export default function TransportDocumentsPanel({
             </div>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-              <section className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <h3 className="mb-2 text-sm font-semibold text-slate-800">
-                  QR из Saby
-                </h3>
-                {drawerQr?.url ? (
-                  <div className="flex items-start gap-3">
-                    <img
-                      src={drawerQr.url}
-                      alt="QR-код из Saby"
-                      className="h-28 w-28 shrink-0 rounded border border-slate-200 bg-white p-1"
-                    />
+              {drawerDocument?.doc_type === 'ETRN' && (
+                <section className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <h3 className="mb-2 text-sm font-semibold text-slate-800">
+                    QR из Saby
+                  </h3>
+                  {drawerQr?.url ? (
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={drawerQr.url}
+                        alt="QR-код из Saby"
+                        className="h-28 w-28 shrink-0 rounded border border-slate-200 bg-white p-1"
+                      />
+                      <p className="text-xs text-slate-600">
+                        QR сформирован Saby (ГИС ЭПД) после регистрации титулов
+                        ЭТрН. Локально код не создаётся.
+                      </p>
+                    </div>
+                  ) : (
                     <p className="text-xs text-slate-600">
-                      QR сформирован Saby (ГИС ЭПД) после регистрации титулов
-                      ЭТрН. Локально код не создаётся.
+                      {drawerQr?.message ||
+                        'Saby ещё не прислал QR-код — он появится после регистрации титулов ЭТрН.'}
                     </p>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-600">
-                    {drawerQr?.message ||
-                      'Saby ещё не прислал QR-код — он появится после регистрации титулов ЭТрН.'}
-                  </p>
-                )}
-              </section>
+                  )}
+                </section>
+              )}
 
               <section>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

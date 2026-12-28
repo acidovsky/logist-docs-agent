@@ -102,6 +102,27 @@ def _backfill_empty_document_payloads() -> None:
             session.commit()
 
 
+def _clear_non_etrn_qr_urls() -> None:
+    """Очистить ошибочно сохранённые QR-ссылки у не-ЭТрН документов.
+
+    QR в Saby формируется только для ЭТрН; ранее ссылки на вложения могли
+    ложно приниматься за QR.
+    """
+    with Session(engine) as session:
+        documents = session.exec(
+            select(TransportDocument).where(TransportDocument.saby_qr_url != "")
+        ).all()
+        changed = False
+        for document in documents:
+            if document.doc_type == "ETRN":
+                continue
+            document.saby_qr_url = ""
+            session.add(document)
+            changed = True
+        if changed:
+            session.commit()
+
+
 def _resolve_draft_send_warnings() -> None:
     """Закрыть устаревшие предупреждения о черновике в Saby.
 
@@ -162,6 +183,7 @@ async def lifespan(app: FastAPI):
     _migrate_document_tab_key()
     _normalize_deal_statuses()
     _backfill_empty_document_payloads()
+    _clear_non_etrn_qr_urls()
     _resolve_draft_send_warnings()
     _ensure_admin_users()
     stop_event = threading.Event()

@@ -179,6 +179,55 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     assert not [e for e in errors if e["field_key"] == "saby_send"]
 
 
+def test_qr_only_for_etrn(client, user_headers, db_session):
+    """Saby отдаёт QR только для ЭТрН; у остальных документов QR нет."""
+    from app.models import TransportDocument
+    from app.services.saby_import import _find_qr_url
+
+    deal = _deal_with_counterparty(client, user_headers)
+    created = {}
+    for doc_type in ("EZZ", "PE", "ETRN"):
+        response = client.post(
+            f"/api/deals/{deal['id']}/transport-documents",
+            json={"doc_type": doc_type},
+            headers=user_headers,
+        )
+        assert response.status_code == 201, response.text
+        created[doc_type] = response.json()["id"]
+
+    for doc_type in ("EZZ", "PE"):
+        qr = client.get(
+            f"/api/transport-documents/{created[doc_type]}/qr",
+            headers=user_headers,
+        )
+        assert qr.status_code == 200, qr.text
+        assert qr.json()["available"] is False
+        assert qr.json()["qr_url"] == ""
+        assert "только для ЭТрН" in qr.json()["message"]
+
+    etrn = db_session.get(TransportDocument, created["ETRN"])
+    etrn.saby_qr_url = "https://saby.example/qr.png"
+    db_session.add(etrn)
+    db_session.commit()
+    qr = client.get(
+        f"/api/transport-documents/{created['ETRN']}/qr",
+        headers=user_headers,
+    )
+    assert qr.status_code == 200
+    assert qr.json() == {
+        "available": True,
+        "qr_url": "https://saby.example/qr.png",
+        "message": "",
+    }
+
+    # Обычная ссылка на вложение со случайными буквами «qr» — не QR.
+    assert _find_qr_url({"Ссылка": "https://disk.sbis.ru/x?qr=1"}) == ""
+    assert (
+        _find_qr_url({"СсылкаНаQR": "https://saby.example/qr.png"})
+        == "https://saby.example/qr.png"
+    )
+
+
 def test_correction_only_supported_for_etrn(client, user_headers):
     """Saby API не поддерживает корректировку ПЭ/ЭР/др. — только ЭТрН."""
     deal = _deal_with_counterparty(client, user_headers)

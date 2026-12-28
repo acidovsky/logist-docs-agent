@@ -318,7 +318,11 @@ def _is_important_saby_event(event: dict[str, Any]) -> bool:
 
 
 def _find_qr_url(node: object) -> str:
-    """Найти ссылку на QR в карточке Saby (ключ или значение со словом qr)."""
+    """Найти ссылку на QR в карточке Saby по имени поля со словом qr.
+
+    Значения-ссылки без проверки имени поля не подходят: в обычных ссылках
+    на вложения (disk.sbis.ru, PDF) случайно встречаются буквы «qr».
+    """
     if isinstance(node, dict):
         for key, value in node.items():
             if (
@@ -335,8 +339,6 @@ def _find_qr_url(node: object) -> str:
             found = _find_qr_url(value)
             if found:
                 return found
-    elif isinstance(node, str) and node.startswith("http") and "qr" in node.casefold():
-        return node
     return ""
 
 
@@ -897,9 +899,13 @@ def refresh_document_from_saby(session: Session, document: TransportDocument) ->
         except Exception:  # noqa: BLE001 — обновление карточки не должно падать
             pass
 
-    qr_url = _find_qr_url(raw)
-    if qr_url:
-        document.saby_qr_url = qr_url
+    if document.doc_type == "ETRN":
+        qr_url = _find_qr_url(raw)
+        if qr_url:
+            document.saby_qr_url = qr_url
+    else:
+        # QR в Saby предусмотрен только для ЭТрН.
+        document.saby_qr_url = ""
 
     if _saby_state_is_final(state):
         if document.status != "corrected":

@@ -1177,7 +1177,13 @@ def create_correction(
 
 
 def qr_for(document: TransportDocument) -> dict[str, Any]:
-    """QR только из Saby; локально ничего не генерируем."""
+    """QR только для ЭТрН из Saby; локально ничего не генерируем."""
+    if document.doc_type != "ETRN":
+        return {
+            "available": False,
+            "qr_url": "",
+            "message": "QR-код предусмотрен Saby только для ЭТрН.",
+        }
     if document.saby_qr_url:
         return {
             "available": True,
