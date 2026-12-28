@@ -160,7 +160,8 @@ def test_variant_own_transport_without_expeditor(
         if doc["doc_type"] == "ETRN":
             assert attempt.status_code == 200, attempt.text
         else:
-            assert attempt.status_code == 400, (doc["doc_type"], attempt.text)
+            assert attempt.status_code == 200, (doc["doc_type"], attempt.text)
+            assert "черновиком" in attempt.json()["send_message"]
             refreshed = client.post(
                 f"/api/transport-documents/{doc['id']}/refresh-saby",
                 headers=user_headers,

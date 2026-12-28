@@ -27,7 +27,7 @@ from .routers import users as users_router
 from .routers import validation_settings as validation_settings_router
 from .services import field_checklist
 from .services import saby_import as saby_import_service
-from .models import Deal, Role, Status, TransportDocument, User, utcnow
+from .models import Deal, Role, Status, SyncError, TransportDocument, User, utcnow
 
 
 def _migrate_document_tab_key() -> None:
@@ -102,6 +102,33 @@ def _backfill_empty_document_payloads() -> None:
             session.commit()
 
 
+def _resolve_draft_send_warnings() -> None:
+    """Закрыть устаревшие предупреждения о черновике в Saby.
+
+    Раньше создание ПЭ/ЭР/путевого/ЭЗЗ/договора черновиком в Saby
+    записывалось как warning «saby_send» (и показывалось красным). Это
+    нормальное состояние, а не замечание — закрываем такие предупреждения
+    у не-ЭТрН документов; реальные ошибки (kind=error) не трогаем.
+    """
+    with Session(engine) as session:
+        issues = session.exec(
+            select(SyncError).where(
+                SyncError.field_key == "saby_send",
+                SyncError.resolved_at.is_(None),
+                SyncError.doc_type != "ETRN",
+            )
+        ).all()
+        changed = False
+        for issue in issues:
+            if issue.kind != "warning":
+                continue
+            issue.resolved_at = utcnow()
+            session.add(issue)
+            changed = True
+        if changed:
+            session.commit()
+
+
 def _saby_poll_loop(stop_event: threading.Event) -> None:
     """Раз в интервал (по умолчанию 60 сек.) обновлять ожидающие документы из Saby.
 
@@ -135,6 +162,7 @@ async def lifespan(app: FastAPI):
     _migrate_document_tab_key()
     _normalize_deal_statuses()
     _backfill_empty_document_payloads()
+    _resolve_draft_send_warnings()
     _ensure_admin_users()
     stop_event = threading.Event()
     poll_thread = threading.Thread(

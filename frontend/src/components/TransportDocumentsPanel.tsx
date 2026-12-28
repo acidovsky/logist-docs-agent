@@ -235,6 +235,12 @@ export default function TransportDocumentsPanel({
     'all' | 'user' | 'docs'
   >('all')
   const [syncFeedback, setSyncFeedback] = useState('')
+  // Сообщение после «Отправить в Saby» / «Сохранить» показываем рядом с
+  // кнопками конкретного документа, а не внизу всей панели.
+  const [sendFeedback, setSendFeedback] = useState<{
+    text: string
+    documentId: number
+  } | null>(null)
   // Результат отправки в Saby: предупреждения нашей проверки и ошибка Saby
   // показываются раздельно (отправка с предупреждениями всё равно уходит).
   const [sendResult, setSendResult] = useState<{
@@ -382,24 +388,27 @@ export default function TransportDocumentsPanel({
       setError('')
       setSendResult(null)
       setSyncFeedback('')
+      setSendFeedback(null)
     },
-    onSuccess: (data) => {
+    onSuccess: (data, documentId) => {
       setError('')
       const warnings = data.send_warnings ?? []
       const sabyMessage = (data.send_message || '').trim()
       setSendResult(
         warnings.length > 0 ? { warnings, sabyError: null } : null,
       )
-      setSyncFeedback(
-        sabyMessage
+      setSendFeedback({
+        text: sabyMessage
           ? `Saby: ${sabyMessage}`
           : 'Запрос в Saby отправлен (ответ Saby без текста).',
-      )
+        documentId,
+      })
       refresh()
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
     onError: (err: unknown) => {
       const parsed = parseSabySendError(getErrorDetail(err))
+      setSendFeedback(null)
       if (parsed) {
         // Ошибка Saby показывается отдельным блоком «Ошибка Saby»
         // вместе с предупреждениями нашей проверки.
@@ -425,19 +434,24 @@ export default function TransportDocumentsPanel({
       setError('')
       setSendResult(null)
       setSyncFeedback('')
+      setSendFeedback(null)
     },
-    onSuccess: (data) => {
+    onSuccess: (data, documentId) => {
       setError('')
       const warnings = data.send_warnings ?? []
       setSendResult(
         warnings.length > 0 ? { warnings, sabyError: null } : null,
       )
-      setSyncFeedback(data.send_message || 'Черновик сохранён в Saby.')
+      setSendFeedback({
+        text: data.send_message || 'Черновик сохранён в Saby.',
+        documentId,
+      })
       refresh()
       queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     },
     onError: (err: unknown) => {
       const parsed = parseSabySendError(getErrorDetail(err))
+      setSendFeedback(null)
       if (parsed) {
         setError('')
         setSendResult({
@@ -919,6 +933,14 @@ export default function TransportDocumentsPanel({
                           </button>
                         )}
                       </div>
+                      {latest && sendFeedback?.documentId === latest.id && (
+                        <p
+                          role="status"
+                          className="mt-2 max-w-md rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium leading-snug text-emerald-800"
+                        >
+                          {sendFeedback.text}
+                        </p>
+                      )}
                     </td>
                   </tr>
                 </Fragment>

@@ -988,48 +988,41 @@ def send_to_saby(
         )
         session.commit()
         raise ValueError(saby_text) from exc
-    if not send_result["sent"]:
-        if document.doc_type == "ETRN" and send_result.get("draft_send_failed"):
-            saby_text = str(send_result.get("saby_error") or send_result["message"])
-            message = (
-                "Черновик создан в Saby, но Saby вернул ошибку при его отправке: "
-                f"{saby_text}"
-            )
-            session.add(
-                SyncError(
-                    deal_id=document.deal_id,
-                    transport_document_id=document.id,
-                    doc_type=document.doc_type,
-                    field_key="saby_send",
-                    kind="error",
-                    message=message,
-                )
-            )
-            session.commit()
-            raise SabySendFailure(
-                message,
-                saby_message=saby_text,
-                field_key="saby_send",
-                field_label="Отправка черновика ЭТрН",
-                warnings=warnings,
-            )
-        # Черновик создан и ждёт подписи — предупреждение; а вот упавшая
-        # отправка черновика (HTTP 500 и т.п.) — уже ошибка.
+    if (
+        not send_result["sent"]
+        and document.doc_type == "ETRN"
+        and send_result.get("draft_send_failed")
+    ):
+        # Документ создан, но Saby упал на отправке черновика — это ошибка.
+        saby_text = str(send_result.get("saby_error") or send_result["message"])
+        message = (
+            "Черновик создан в Saby, но Saby вернул ошибку при его отправке: "
+            f"{saby_text}"
+        )
         session.add(
             SyncError(
                 deal_id=document.deal_id,
                 transport_document_id=document.id,
                 doc_type=document.doc_type,
                 field_key="saby_send",
-                kind="error" if send_result.get("draft_send_failed") else "warning",
-                message=str(send_result["message"]),
+                kind="error",
+                message=message,
             )
         )
         session.commit()
-        raise ValueError(str(send_result["message"]))
+        raise SabySendFailure(
+            message,
+            saby_message=saby_text,
+            field_key="saby_send",
+            field_label="Отправка черновика ЭТрН",
+            warnings=warnings,
+        )
 
-    # Успешная отправка закрывает прошлые ошибки этого документа, но
-    # оставляет предупреждения нашей проверки (поля всё ещё не заполнены).
+    # Успешное создание черновика (ПЭ/ЭР/путевой/ЭЗЗ/договор остаются в
+    # Saby черновиком до подписания — это нормальный результат, не ошибка)
+    # или успешная отправка ЭТрН закрывают прошлые ошибки этого документа,
+    # но оставляют предупреждения нашей проверки (поля ещё не заполнены).
+    sent_ok = bool(send_result["sent"])
     for sync_error in session.exec(
         select(SyncError).where(
             SyncError.transport_document_id == document.id,
@@ -1045,15 +1038,23 @@ def send_to_saby(
         session.add(sync_error)
 
     payload = dict(document.payload or {})
-    if document.status != "corrected":
-        document.status = "sent_to_saby"
-    else:
-        payload["sent_to_saby"] = True
+    if sent_ok:
+        if document.status != "corrected":
+            document.status = "sent_to_saby"
+        else:
+            payload["sent_to_saby"] = True
     # После успешной записи в Saby локальные изменения считаются сохранёнными.
     payload["saby_unsynced"] = False
     payload["saby_last_send"] = {
         "ok": True,
-        "message": str(send_result.get("message") or "Документ отправлен в Saby."),
+        "message": str(
+            send_result.get("message")
+            or (
+                "Документ отправлен в Saby."
+                if sent_ok
+                else "Документ создан в Saby черновиком."
+            )
+        ),
         "saby_id": document.saby_doc_id or "",
         "link": str((send_result.get("link") or "")),
         "at": utcnow().isoformat(),
@@ -1065,7 +1066,11 @@ def send_to_saby(
         session,
         document.deal_id,
         event_type="sent_to_saby",
-        title=f"{label} отправлен в Saby",
+        title=(
+            f"{label} отправлен в Saby"
+            if sent_ok
+            else f"{label} создан в Saby"
+        ),
         description=str(send_result.get("message") or ""),
         transport_document_id=document.id,
         author_user_id=author_user_id,

@@ -74,9 +74,9 @@ def _deal_with_counterparty(client, headers) -> dict:
     return deal
 
 
-def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send, ):
+def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     calls, _params = fake_saby_send
-    """ЭЗЗ: документ реально создаётся в Saby черновиком и в ответе — 400 с черновиком."""
+    """ЭЗЗ: документ реально создаётся в Saby черновиком — это успех, не ошибка."""
     deal = _deal_with_counterparty(client, user_headers)
     created_doc = client.post(
         f"/api/deals/{deal['id']}/transport-documents",
@@ -89,8 +89,11 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send, ):
         f"/api/transport-documents/{created_doc.json()['id']}/send-to-saby",
         headers=user_headers,
     )
-    assert sent.status_code == 400
-    assert "черновиком" in sent.json()["detail"]
+    assert sent.status_code == 200, sent.text
+    body = sent.json()
+    assert "черновиком" in body["send_message"]
+    assert body["saby_doc_id"] == "fake-real-1"
+    assert body["status"] == "created"  # черновик ещё не подписан/не принят
     assert calls == ["СБИС.ЗаписатьДокумент"]
 
     docs = client.get(
@@ -98,14 +101,14 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send, ):
     ).json()
     doc = docs[0]
     assert doc["saby_doc_id"] == "fake-real-1"
-    assert doc["status"] == "created"  # черновик ещё не подписан/не принят
+    assert doc["status"] == "created"
+    assert doc["payload"]["saby_last_send"]["ok"] is True
 
     errors = client.get(
         f"/api/deals/{deal['id']}/sync-errors", headers=user_headers
     ).json()
-    draft_issue = next(e for e in errors if e["field_key"] == "saby_send")
-    # Черновик в Saby — предупреждение (нужно действие пользователя), не ошибка.
-    assert draft_issue["kind"] == "warning"
+    # Создание черновика — нормальный результат, не замечание и не ошибка.
+    assert not [e for e in errors if e["field_key"] == "saby_send"]
 
 
 def test_send_etrn_sends_draft_to_counterparty(

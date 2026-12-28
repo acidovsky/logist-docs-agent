@@ -491,8 +491,8 @@ def test_full_logistics_simulation(
     assert "Saby" in blocked.json()["detail"]
 
     # Остальные документы: реальная отправка создаёт их черновиками в Saby
-    # (подпись УКЭП недоступна приложению) — это честный 400 с черновиком;
-    # затем «подписание в Saby» эмулируем обновлением из Saby.
+    # (подпись УКЭП недоступна приложению) — это успешный 200 с сообщением
+    # о черновике; затем «подписание в Saby» эмулируем обновлением из Saby.
     for doc in _transport_docs(client, user_headers, deal_id):
         if doc["status"] == "sent_to_saby":
             continue
@@ -500,8 +500,8 @@ def test_full_logistics_simulation(
             f"/api/transport-documents/{doc['id']}/send-to-saby",
             headers=user_headers,
         )
-        assert attempt.status_code == 400, (doc["doc_type"], attempt.text)
-        assert "черновиком" in attempt.json()["detail"]
+        assert attempt.status_code == 200, (doc["doc_type"], attempt.text)
+        assert "черновиком" in attempt.json()["send_message"]
         refreshed = client.post(
             f"/api/transport-documents/{doc['id']}/refresh-saby",
             headers=user_headers,
