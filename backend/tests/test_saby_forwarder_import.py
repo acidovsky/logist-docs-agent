@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -400,23 +401,119 @@ def test_document_json_and_saby_attachment_have_ascii_field_names(
         assert payload["cargo"]["name"] == "Мебель"
         assert payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
 
-    # Вложение для Saby — JSON с английскими ключами и в формате Файл.
-    ezz = next(doc for doc in created_docs if doc["doc_type"] == "EZZ")
-    ezz_row = db_session.get(TransportDocument, ezz["id"])
-    filename, encoded = saby_send._summary_attachment(db_session, ezz_row)
+    # Неформализованное вложение-сводка (для ЭР/ЭПЛ/договора) — JSON
+    # с английскими ключами и в формате Файл; значения могут быть русскими.
+    epl = next(doc for doc in created_docs if doc["doc_type"] == "EPL")
+    epl_row = db_session.get(TransportDocument, epl["id"])
+    filename, encoded = saby_send._summary_attachment(db_session, epl_row)
     assert filename.endswith(".json")
     attachment_payload = json.loads(base64.b64decode(encoded).decode("utf-8"))
     _assert_ascii_keys(attachment_payload)
     assert attachment_payload["cargo"]["name"] == "Мебель"
     assert attachment_payload["fields"]["vehicle_requirements"][0]["vehicle_type"] == "тент"
+    _params, _recipient = saby_send._document_write_request(db_session, epl_row)
+    assert _params["Вложение"][0]["Файл"]["Имя"].endswith(".json")
 
-    _params, _recipient = saby_send._document_write_request(db_session, ezz_row)
-    file_info = _params["Вложение"][0]["Файл"]
-    assert file_info["Имя"].endswith(".json")
-    doc_payload = json.loads(
-        base64.b64decode(file_info["ДвоичныеДанные"]).decode("utf-8")
+
+def test_saby_attachments_are_official_formalized_xml_with_order_data(
+    client, user_headers, admin_headers, fake_saby, db_session
+):
+    """ЭЗЗ и ПЭ уходят в Saby официальным XML (не самодельным JSON)."""
+    from app.models import TransportDocument
+    from app.services import saby_send
+
+    assert _import(client, user_headers)["created"] == 2
+    deal = next(
+        d for d in _deals(client, user_headers)
+        if d.get("saby_doc_id") == "saby-pe-1"
     )
-    _assert_ascii_keys(doc_payload)
+    created = {}
+    for doc_type in ("EZZ", "PE", "ER"):
+        response = client.post(
+            f"/api/deals/{deal['id']}/transport-documents",
+            json={"doc_type": doc_type},
+            headers=admin_headers,
+        )
+        assert response.status_code == 201, response.text
+        created[doc_type] = db_session.get(
+            TransportDocument, response.json()["id"]
+        )
+
+    # ЭЗЗ → ЗаказЗаявка, КНД 1110361.
+    params, _ = saby_send._document_write_request(db_session, created["EZZ"])
+    att = params["Вложение"][0]
+    assert att["Тип"] == "ЗаказЗаявка"
+    assert att["Подтип"] == "1110361"
+    assert att["ВерсияФормата"] == "5.01"
+    assert att["Файл"]["Имя"].startswith("ON_ZAKZVGO_")
+    assert att["Файл"]["Имя"].endswith(".xml")
+    xml_text = base64.b64decode(att["Файл"]["ДвоичныеДанные"]).decode("cp1251")
+    assert not xml_text.lstrip().startswith("{")
+    root = ET.fromstring(xml_text)
+    assert root.tag == "Файл"
+    dok = root.find("Документ")
+    assert dok is not None and dok.get("КНД") == "1110361"
+    sod = dok.find("СодИнфГО")
+    assert sod is not None
+    assert sod.get("НомЗак") == str(created["EZZ"].id)
+    assert sod.get("КонПунктМрш") == "г. Казань, ул. Выгрузочная, д. 2"
+    assert sod.find("СвГО/ИдСв/СвЮЛУч").get("НаимОрг") == "ООО Клиент"
+    assert sod.find("ОпГруз").get("НаимГруз") == "Мебель"
+    assert sod.find("ОпГруз/МасГруз").get("МасБрутЗнач") == "150"
+    assert sod.find("ПунктПод/АдрПунктПод/Адрес/АдрИнф").get("АдрТекст") == (
+        "г. Москва, ул. Складская, д. 1"
+    )
+    assert sod.find("ПарТСПрвз").get("ТипКуз") == "тент"
+
+    # ПЭ → ПоручениеЭкспедитору, КНД 1110486.
+    params, _ = saby_send._document_write_request(db_session, created["PE"])
+    att = params["Вложение"][0]
+    assert att["Тип"] == "ПоручениеЭкспедитору"
+    assert att["Подтип"] == "1110486"
+    assert att["ВерсияФормата"] == "5.01"
+    assert att["Файл"]["Имя"].startswith("ON_POREXPKLT_")
+    assert att["Файл"]["Имя"].endswith(".xml")
+    xml_text = base64.b64decode(att["Файл"]["ДвоичныеДанные"]).decode("utf-8")
+    assert not xml_text.lstrip().startswith("{")
+    root = ET.fromstring(xml_text)
+    assert root.tag == "Файл"
+    dok = root.find("Документ")
+    assert dok is not None and dok.get("КНД") == "1110486"
+    sod = dok.find("СодИнфКлнт")
+    assert sod is not None
+    assert sod.find("СвГруз/ОпГруз").get("НаимГруз") == "Мебель"
+    assert sod.find("СвГруз/ОпГруз/ВесГруз").get("ВесБрутто") == "150"
+    assert sod.find("СвГруз/АдрГруз/АдрПриемГруз/Адрес/АдрИнф").get(
+        "АдрТекст"
+    ) == "г. Москва, ул. Складская, д. 1"
+    assert sod.find("СвГруз/АдрПунктНазн/АдрВыдГруз/Адрес/АдрИнф").get(
+        "АдрТекст"
+    ) == "г. Казань, ул. Выгрузочная, д. 2"
+    assert sod.find("СвГруз/СвТС").get("ТипКузов") == "тент"
+    assert sod.find("СвКлнт/ИдСв/СвЮЛУч").get("НаимОрг") == "ООО Клиент"
+
+    # ЭР → ЭкспедиторскаяРасписка, КНД 1110489.
+    params, _ = saby_send._document_write_request(db_session, created["ER"])
+    att = params["Вложение"][0]
+    assert att["Тип"] == "ЭкспедиторскаяРасписка"
+    assert att["Подтип"] == "1110489"
+    assert att["ВерсияФормата"] == "5.01"
+    assert att["Файл"]["Имя"].startswith("ON_EXPRASP_")
+    assert att["Файл"]["Имя"].endswith(".xml")
+    xml_text = base64.b64decode(att["Файл"]["ДвоичныеДанные"]).decode("utf-8")
+    assert not xml_text.lstrip().startswith("{")
+    root = ET.fromstring(xml_text)
+    assert root.tag == "Файл"
+    dok = root.find("Документ")
+    assert dok is not None and dok.get("КНД") == "1110489"
+    sod = dok.find("СодИнфЭксп")
+    assert sod is not None
+    assert sod.find("СвГруз/ОпГруз").get("НаимГруз") == "Мебель"
+    assert sod.find("СвГруз/ОпГруз/ВесГруз").get("ВесБрутто") == "150"
+    assert sod.find("АдрПриемГруз/Адрес/АдрИнф").get("АдрТекст") == (
+        "г. Москва, ул. Складская, д. 1"
+    )
+    assert sod.find("СвКлнт/ИдСв/СвЮЛУч").get("НаимОрг") == "ООО Клиент"
 
 
 def test_existing_pe_document_in_deal_prevents_new_deal(

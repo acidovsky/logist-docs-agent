@@ -15,6 +15,8 @@ import base64
 import datetime as dt
 import json
 import re
+import uuid
+import xml.etree.ElementTree as ET
 from typing import Any, Optional
 
 from sqlmodel import Session
@@ -583,6 +585,575 @@ def _state_from_saby_result(result: dict[str, Any]) -> str:
     return ""
 
 
+def _party_by_role(rows: list[dict[str, str]], words: tuple[str, ...]) -> dict[str, str]:
+    for row in rows:
+        role = (row.get("контрагент_роль") or "").casefold()
+        if any(word in role for word in words):
+            return row
+    return {}
+
+
+def _our_organization_row(session: Session, document: TransportDocument) -> dict[str, str]:
+    """Наша организация из карточки Saby (для СвКлнт/СвПрв документов)."""
+    if not document.saby_doc_id:
+        return {}
+    try:
+        from . import saby_import
+
+        detail = saby_import.get_document_detail(
+            document.saby_doc_id, refresh=False, session=session
+        )
+        raw = detail.get("raw") if isinstance(detail, dict) else None
+        org = raw.get("НашаОрганизация") if isinstance(raw, dict) else None
+        if not isinstance(org, dict):
+            return {}
+        info = org.get("СвЮЛ") if isinstance(org.get("СвЮЛ"), dict) else {}
+        if not info:
+            info = org.get("СвФЛ") if isinstance(org.get("СвФЛ"), dict) else {}
+        if not info:
+            return {}
+        return {
+            "контрагент_название": str(info.get("Название") or info.get("НазваниеПолное") or ""),
+            "контрагент_фио": " ".join(
+                part
+                for part in (
+                    info.get("Фамилия"),
+                    info.get("Имя"),
+                    info.get("Отчество"),
+                )
+                if part
+            ),
+            "контрагент_инн": str(info.get("ИНН") or ""),
+            "контрагент_кпп": str(info.get("КПП") or ""),
+            "контрагент_огрн_огрнип": str(info.get("ОГРН") or info.get("ОГРНИП") or ""),
+            "контрагент_адрес": str(info.get("АдресЮридический") or info.get("Адрес") or ""),
+            "контрагент_телефон": str(org.get("Телефон") or ""),
+            "контрагент_роль": "Экспедитор",
+        }
+    except Exception:  # noqa: BLE001 — без карточки Saby работаем по полям заказа
+        return {}
+
+
+def _append_party_xml(
+    parent: ET.Element,
+    tag: str,
+    row: dict[str, str],
+    *,
+    contact_tag: str = "Конт",
+    with_contact: bool = True,
+) -> ET.Element:
+    element = ET.SubElement(parent, tag)
+    idsv = ET.SubElement(element, "ИдСв")
+    inn = _digits(row.get("контрагент_инн", ""))
+    name = (row.get("контрагент_название") or row.get("контрагент_фио") or "-").strip()
+    kpp = (row.get("контрагент_кпп") or "").strip()
+    ogrn = (row.get("контрагент_огрн_огрнип") or "").strip()
+    if len(inn) == 12:
+        person_tag = (
+            "СвИП"
+            if (row.get("контрагент_тип_лица") or "").strip().casefold() == "ип"
+            else "СвФЛ"
+        )
+        person = ET.SubElement(idsv, person_tag, {"ИННФЛ": inn})
+        fio = _split_fio(name)
+        ET.SubElement(person, "ФИО", {key: value for key, value in fio.items() if value})
+        if ogrn and person_tag == "СвИП":
+            person.set("ОГРНИП", ogrn)
+    else:
+        ul = ET.SubElement(idsv, "СвЮЛУч", {"НаимОрг": name})
+        if inn:
+            ul.set("ИННЮЛ", inn)
+        if kpp:
+            ul.set("КПП", kpp)
+        if ogrn:
+            ul.set("ОГРН", ogrn)
+    address = (row.get("контрагент_адрес") or "").strip() or "-"
+    addr = ET.SubElement(element, "Адрес")
+    ai = ET.SubElement(addr, "АдрИнф", {"АдрТекст": address, "КодСтр": "643"})
+    if with_contact:
+        contact = ET.SubElement(element, contact_tag)
+        phone = ET.SubElement(contact, "Тлф")
+        phone.text = (row.get("контрагент_телефон") or "").strip() or "-"
+    return element
+
+
+def _append_address_xml(
+    parent: ET.Element, tag: str, address: str, *, country: bool = False
+) -> ET.Element:
+    addr = ET.SubElement(parent, tag)
+    attrs = {"АдрТекст": (address or "").strip() or "-", "КодСтр": "643"}
+    if country:
+        attrs["НаимСтр"] = "Россия"
+    ET.SubElement(addr, "АдрИнф", attrs)
+    return addr
+
+
+def _append_coords_xml(parent: ET.Element, route: dict[str, str], suffix: str) -> None:
+    latitude = (route.get(f"широта_{suffix}") or "").strip()
+    longitude = (route.get(f"долгота_{suffix}") or "").strip()
+    if latitude and longitude:
+        ET.SubElement(parent, "Коорд", {"Широта": latitude, "Долгота": longitude})
+
+
+def _vehicle_kind_code(value: str) -> str:
+    text = (value or "").casefold()
+    if "желез" in text:
+        return "4"
+    if "воздух" in text:
+        return "3"
+    if "внутр" in text:
+        return "2"
+    if "мор" in text:
+        return "5"
+    return "1"
+
+
+def _file_id(prefix: str) -> str:
+    now = dt.datetime.now()
+    return f"{prefix}___0_{now.strftime('%Y%m%d')}_{uuid.uuid4()}"
+
+
+def _party_name(row: dict[str, str]) -> str:
+    return (
+        row.get("контрагент_название")
+        or row.get("контрагент_фио")
+        or "-"
+    ).strip()
+
+
+def _build_ezz_xml(
+    session: Session, document: TransportDocument
+) -> tuple[str, bytes]:
+    """Официальный XML ЗаказЗаявка (КНД 1110361, 5.01) из полей заказа."""
+    rows = transport._tab_rows(session, document.deal_id, "counterparties")
+    client = _party_by_role(rows, ("заказчик", "клиент", "грузоотправитель"))
+    carrier = _party_by_role(rows, ("экспедитор", "перевозчик"))
+    if not client:
+        client = next(
+            (row for row in rows if _digits(row.get("контрагент_инн", ""))),
+            rows[0] if rows else {},
+        )
+    if not carrier:
+        carrier = _our_organization_row(session, document) or client
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    route = route_rows[0] if route_rows else {}
+    cargo_rows = transport._tab_rows(session, document.deal_id, "cargo")
+    req_rows = transport._tab_rows(session, document.deal_id, "vehicle_requirements")
+    requirement = req_rows[0] if req_rows else {}
+    number = document.number or str(document.id)
+    now = dt.datetime.now()
+    today = now.strftime("%d.%m.%Y")
+    prefix = _file_id("ON_ZAKZVGO")
+    load_point = (route.get("точка_загрузки") or "").strip() or "-"
+    unload_point = (route.get("точка_выгрузки") or "").strip() or "-"
+    load_date = _etrn_date(route.get("дата_погрузки") or today)
+    load_dt = _etrn_datetime(route.get("дата_погрузки") or today, "09:00:00")
+
+    root = ET.Element(
+        "Файл",
+        {"ВерсПрог": "LogistDocsAgent", "ВерсФорм": "5.01", "ИдФайл": prefix},
+    )
+    dok = ET.SubElement(
+        root,
+        "Документ",
+        {
+            "ВрИнфГО": now.strftime("%H:%M:%S"),
+            "ДатИнфГО": today,
+            "КНД": "1110361",
+            "НаимЭкСубСост": _party_name(client),
+            "Функция": "Заказ",
+        },
+    )
+    sod = ET.SubElement(
+        dok,
+        "СодИнфГО",
+        {
+            "ДатаЗак": load_date,
+            "НомЗак": number,
+            "КонПунктМрш": unload_point,
+            "ПрвзПищПрод": "Отсутствуют",
+            "СодОпер": (
+                "Предоставление заказа и заявки на перевозку груза "
+                "автомобильным транспортом"
+            ),
+            "УкНормПрвз": "Отсутствуют",
+        },
+    )
+    _append_party_xml(sod, "СвГО", client, contact_tag="Конт")
+    _append_party_xml(sod, "СвПрв", carrier, contact_tag="Конт")
+
+    punkt = ET.SubElement(
+        sod,
+        "ПунктПод",
+        {"ДатВрПод": load_dt, "НалКоорТочВрПод": "1"},
+    )
+    adr_pod = ET.SubElement(punkt, "АдрПунктПод")
+    _append_coords_xml(adr_pod, route, "загрузки")
+    _append_address_xml(adr_pod, "Адрес", load_point)
+    adr_point = ET.SubElement(
+        sod,
+        "АдрПункт",
+        {"Опер": "Погрузка", "ПорНомПункт": "1", "НалКоорТочВрОпер": "1"},
+    )
+    adr_point_wrap = ET.SubElement(adr_point, "АдресПункт")
+    _append_coords_xml(adr_point_wrap, route, "загрузки")
+    _append_address_xml(adr_point_wrap, "Адрес", load_point)
+    ET.SubElement(
+        adr_point,
+        "ОргВладИнфр",
+        {
+            "ИННВладИнфр": _digits(client.get("контрагент_инн", "")),
+            "НаимВладИнфр": _party_name(client),
+        },
+    )
+
+    if not cargo_rows:
+        cargo_rows = [{}]
+    for cargo in cargo_rows:
+        opis = ET.SubElement(
+            sod,
+            "ОпГруз",
+            {
+                "ВидТар": cargo.get("вид_тары") or "00",
+                "ДелГр": "0",
+                "КолГрМест": cargo.get("количество_мест") or "1",
+                "МетОпрМасс": "01",
+                "НаимГруз": cargo.get("наименование") or "Не указано",
+                "Объем": cargo.get("объем") or "0",
+                "РаспрГр": "1",
+                "СостГруз": cargo.get("состояние_груза") or "Новая",
+            },
+        )
+        ET.SubElement(
+            opis,
+            "МасГруз",
+            {"МасБрутЗнач": cargo.get("масса_брутто") or "0"},
+        )
+        dims = _parse_dimensions(cargo.get("габариты", ""))
+        if dims:
+            ET.SubElement(opis, "РазмерГрМест", dims)
+
+    if requirement:
+        params: dict[str, str] = {
+            "Тип": (requirement.get("тип") or "").strip() or "Грузовой",
+            "ТипКуз": (requirement.get("тип_тс") or "").strip(),
+            "ТипПогр": "задняя",
+        }
+        if (requirement.get("грузоподъемность") or "").strip():
+            params["Грузопод"] = requirement["грузоподъемность"].strip()
+        if (requirement.get("объем_кузова") or "").strip():
+            params["Вместим"] = requirement["объем_кузова"].strip()
+        ET.SubElement(sod, "ПарТСПрвз", params)
+
+    podp = ET.SubElement(
+        dok, "ПодпИнфГО", {"Должн": "ДИРЕКТОР", "СпосПодтПолном": "1"}
+    )
+    ET.SubElement(podp, "ФИО")
+    xml_bytes = b'<?xml version="1.0" encoding="WINDOWS-1251" ?>' + ET.tostring(
+        root, encoding="unicode"
+    ).encode("cp1251")
+    return prefix + ".xml", xml_bytes
+
+
+def _build_pe_xml(
+    session: Session, document: TransportDocument
+) -> tuple[str, bytes]:
+    """Официальный XML ПоручениеЭкспедитору (КНД 1110486, 5.01)."""
+    rows = transport._tab_rows(session, document.deal_id, "counterparties")
+    client = _party_by_role(rows, ("заказчик", "клиент", "грузоотправитель"))
+    expeditor = _party_by_role(rows, ("экспедитор", "перевозчик"))
+    our_org = _our_organization_row(session, document)
+    payload = document.payload if isinstance(document.payload, dict) else {}
+    saby_info = payload.get("saby") if isinstance(payload.get("saby"), dict) else {}
+    direction = str(saby_info.get("direction") or "")
+    if direction == "Исходящий":
+        client = client or our_org or next(
+            (row for row in rows if _digits(row.get("контрагент_инн", ""))), {}
+        )
+        expeditor = expeditor or next(
+            (row for row in rows if _digits(row.get("контрагент_инн", ""))), {}
+        )
+    else:
+        client = client or next(
+            (row for row in rows if _digits(row.get("контрагент_инн", ""))), {}
+        )
+        expeditor = expeditor or our_org or client
+
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    route = route_rows[0] if route_rows else {}
+    cargo_rows = transport._tab_rows(session, document.deal_id, "cargo")
+    req_rows = transport._tab_rows(session, document.deal_id, "vehicle_requirements")
+    requirement = req_rows[0] if req_rows else {}
+    number = document.number or str(document.id)
+    now = dt.datetime.now()
+    today = now.strftime("%d.%m.%Y")
+    prefix = _file_id("ON_POREXPKLT")
+    load_point = (route.get("точка_загрузки") or "").strip() or "-"
+    unload_point = (route.get("точка_выгрузки") or "").strip() or "-"
+    load_date = _etrn_date(route.get("дата_погрузки") or today)
+    unload_date = _etrn_date(route.get("дата_выгрузки") or load_date)
+
+    root = ET.Element(
+        "Файл",
+        {
+            "ВерсПрог": "LogistDocsAgent",
+            "ВерсФорм": "5.01",
+            "ИдФайл": prefix,
+        },
+    )
+    dok = ET.SubElement(
+        root,
+        "Документ",
+        {
+            "ВрИнфКлнт": now.strftime("%H:%M:%S"),
+            "ДатИнфКлнт": today,
+            "КНД": "1110486",
+            "НаимДок": (
+                "электронное поручение экспедитору, информация клиента"
+            ),
+        },
+    )
+    sod = ET.SubElement(
+        dok,
+        "СодИнфКлнт",
+        {
+            "ДатаДок": today,
+            "ДокГруз": "0",
+            "НомДок": number,
+            "СодОпер": "представление электронного поручения экспедитору",
+            "УИД_ПорЭксп": str(uuid.uuid4()),
+        },
+    )
+    gruz = ET.SubElement(
+        sod,
+        "СвГруз",
+        {
+            "ВрДостГр": "10:00-10:30+03:00",
+            "ВрОтгр": "09:00-09:30+03:00",
+            "ДатДостГрПо": unload_date,
+            "ДатДостГрС": unload_date,
+            "ДатОтгрПо": load_date,
+            "ДатОтгрС": load_date,
+            "МаршСлГруз": f"{load_point} — {unload_point}",
+            "ПрУведСторон": "0",
+            "ПрзПрвз": "0",
+        },
+    )
+    _append_party_xml(gruz, "СвГП", client, with_contact=False)
+    _append_party_xml(gruz, "СвГО", client, with_contact=False)
+    if requirement:
+        ET.SubElement(
+            gruz,
+            "СвТС",
+            {
+                "ВидТС": _vehicle_kind_code(requirement.get("тип", "")),
+                "ТипКузов": (requirement.get("тип_тс") or "").strip(),
+            },
+        )
+    if not cargo_rows:
+        cargo_rows = [{}]
+    for cargo in cargo_rows:
+        volume = (cargo.get("объем") or "").strip()
+        opis = ET.SubElement(
+            gruz,
+            "ОпГруз",
+            {
+                "ЗапрПерегруз": "1",
+                "КолМестГр": cargo.get("количество_мест") or "1",
+                "НаимГруз": cargo.get("наименование") or "Не указано",
+                "НалКодТовНом": "0",
+                "НалУпак": "0",
+                "Объем": volume or "0",
+                "ПрзИзъятВещ": "0",
+                "ПрзОпаснГруз": "0",
+                "УказОбъем": "1" if volume else "0",
+                "УчГосСист": "0",
+            },
+        )
+        mark = ET.SubElement(opis, "Марк")
+        mark.text = "Отсутствует"
+        ET.SubElement(
+            opis,
+            "СвСтрПроисх",
+            {"КодСтр": "643", "НаимСтран": "Россия"},
+        )
+        weight = ET.SubElement(opis, "ВесГруз")
+        weight.set("ВесБрутто", (cargo.get("масса_брутто") or "").strip() or "0")
+        if (cargo.get("масса_нетто") or "").strip():
+            weight.set("ВесНетто", cargo["масса_нетто"].strip())
+    adr_gruz = ET.SubElement(gruz, "АдрГруз")
+    priem = ET.SubElement(adr_gruz, "АдрПриемГруз")
+    _append_address_xml(priem, "Адрес", load_point, country=True)
+    adr_nazn = ET.SubElement(gruz, "АдрПунктНазн")
+    vydacha = ET.SubElement(adr_nazn, "АдрВыдГруз")
+    _append_address_xml(vydacha, "Адрес", unload_point, country=True)
+
+    _append_party_xml(sod, "СвКлнт", client, contact_tag="Контакт")
+    _append_party_xml(sod, "СвЭксп", expeditor or client, contact_tag="Контакт")
+    ET.SubElement(sod, "ДогТрЭксп")
+    podp = ET.SubElement(
+        dok, "ПодпИнфКлнт", {"Должн": "ДИРЕКТОР", "СпосПодтПолном": "1"}
+    )
+    ET.SubElement(podp, "ФИО")
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" ?>'
+        + ET.tostring(root, encoding="unicode").encode("utf-8")
+    )
+    return prefix + ".xml", xml_bytes
+
+
+def _build_er_xml(
+    session: Session, document: TransportDocument
+) -> tuple[str, bytes]:
+    """Официальный XML ЭкспедиторскаяРасписка (КНД 1110489, 5.01)."""
+    rows = transport._tab_rows(session, document.deal_id, "counterparties")
+    client = _party_by_role(rows, ("заказчик", "клиент", "грузоотправитель"))
+    expeditor = _party_by_role(rows, ("экспедитор", "перевозчик"))
+    our_org = _our_organization_row(session, document)
+    if not client:
+        client = next(
+            (row for row in rows if _digits(row.get("контрагент_инн", ""))), {}
+        )
+    expeditor = expeditor or our_org or client
+    route_rows = transport._tab_rows(session, document.deal_id, "route")
+    route = route_rows[0] if route_rows else {}
+    cargo_rows = transport._tab_rows(session, document.deal_id, "cargo")
+    number = document.number or str(document.id)
+    now = dt.datetime.now()
+    today = now.strftime("%d.%m.%Y")
+    prefix = _file_id("ON_EXPRASP")
+    load_date = _etrn_date(route.get("дата_погрузки") or today)
+    load_point = (route.get("точка_загрузки") or "").strip() or "-"
+    if not cargo_rows:
+        cargo_rows = [{}]
+
+    def total(key: str) -> str:
+        total_value = 0.0
+        for cargo in cargo_rows:
+            try:
+                total_value += float(
+                    str(cargo.get(key) or "0").replace(",", ".").replace(" ", "")
+                )
+            except ValueError:
+                continue
+        return f"{total_value:.3f}".rstrip("0").rstrip(".") or "0"
+
+    places_total = total("количество_мест")
+    net_total = total("масса_нетто") if any(
+        str(c.get("масса_нетто") or "").strip() for c in cargo_rows
+    ) else total("масса_брутто")
+    gross_total = total("масса_брутто")
+
+    root = ET.Element(
+        "Файл",
+        {"ИдФайл": prefix, "ВерсПрог": "LogistDocsAgent", "ВерсФорм": "5.01"},
+    )
+    dok = ET.SubElement(
+        root,
+        "Документ",
+        {
+            "КНД": "1110489",
+            "НаимДок": "электронная экспедиторская расписка",
+            "ДатИнфЭксп": today,
+            "ВрИнфЭксп": now.strftime("%H:%M:%S"),
+        },
+    )
+    sod = ET.SubElement(
+        dok,
+        "СодИнфЭксп",
+        {
+            "СодОпер": "груз принят во владение экспедитором",
+            "НомДок": number,
+            "ДатаДок": today,
+            "УИД_ПорЭксп": str(uuid.uuid4()),
+            "ФДатПол": load_date,
+            "ВозмУкОбщСтГруз": "1",
+            "ФВрПол": "09:00:00",
+            "КолМестГрВсего": places_total,
+        },
+    )
+    ET.SubElement(
+        sod,
+        "ВесГрВсего",
+        {"ВесНетто": net_total, "ВесБрутто": gross_total},
+    )
+    gruz = ET.SubElement(
+        sod,
+        "СвГруз",
+        {
+            "ПрзПрвз": "0",
+            "ВозмУкСтПарт": "1",
+            "НомПартГруз": "1",
+            "ИдентПартГруз": str(uuid.uuid4()),
+            "КолМестПарт": places_total,
+        },
+    )
+    ET.SubElement(
+        gruz,
+        "ВесГрузПарт",
+        {"ВесНетто": net_total, "ВесБрутто": gross_total},
+    )
+    usl = ET.SubElement(
+        gruz,
+        "УслПрием",
+        {
+            "ФСостГруз": "Груз принят в исправном состоянии",
+            "ФСостУп": "Упаковка не нарушена",
+            "ФСостПломб": "Пломбы не нарушены",
+        },
+    )
+    for obligation in (
+        "Организовать перевозку груза до пункта назначения",
+        "Обеспечить сохранность груза при перевозке",
+    ):
+        ET.SubElement(usl, "ОбязЭксп").text = obligation
+    for cargo in cargo_rows:
+        volume = (cargo.get("объем") or "").strip()
+        opis = ET.SubElement(
+            gruz,
+            "ОпГруз",
+            {
+                "НаимГруз": cargo.get("наименование") or "Не указано",
+                "КолМестГр": cargo.get("количество_мест") or "1",
+                "СпДостГруз": "Автомобильным транспортом",
+                "УказОбъем": "1" if volume else "0",
+                "Отмет": "Отсутствует",
+                "ПрзОпаснГруз": "0",
+                "ПрзИзъятВещ": "0",
+                "НалУпак": "0",
+                "УчГосСист": "0",
+                "ВозмУкСтГруз": "1",
+                "НалКодТовНом": "0",
+                "Объем": volume or "0",
+            },
+        )
+        ET.SubElement(opis, "Марк").text = "Отсутствует"
+        ET.SubElement(
+            opis, "СвСтрПроисх", {"КодСтр": "643", "НаимСтран": "Россия"}
+        )
+        weight = ET.SubElement(opis, "ВесГруз")
+        weight.set("ВесБрутто", (cargo.get("масса_брутто") or "").strip() or "0")
+        if (cargo.get("масса_нетто") or "").strip():
+            weight.set("ВесНетто", cargo["масса_нетто"].strip())
+    adr_priem = ET.SubElement(sod, "АдрПриемГруз")
+    _append_address_xml(adr_priem, "Адрес", load_point, country=True)
+    _append_party_xml(sod, "СвКлнт", client, with_contact=False)
+    _append_party_xml(sod, "СвЭксп", expeditor, with_contact=False)
+    _append_party_xml(sod, "СвГО", client, with_contact=False)
+    ET.SubElement(sod, "ДогТрЭксп")
+    podp = ET.SubElement(
+        dok,
+        "ПодпИнфЭксп",
+        {"СпосПодтПолном": "1", "Должн": "ГЕНЕРАЛЬНЫЙ ДИРЕКТОР"},
+    )
+    ET.SubElement(podp, "ФИО")
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" ?>'
+        + ET.tostring(root, encoding="unicode").encode("utf-8")
+    )
+    return prefix + ".xml", xml_bytes
+
+
 def _document_write_request(
     session: Session, document: TransportDocument
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -621,6 +1192,48 @@ def _document_write_request(
     if document.doc_type == "ETRN":
         # Формализованный титул Т1 (XML) с грузом, водителем, ТС и маршрутом.
         attachments = _generate_etrn_attachment(session, document)
+    elif document.doc_type == "EZZ":
+        # Официальный формат Saby/ФНС: ЗаказЗаявка, КНД 1110361, 5.01.
+        filename, xml_bytes = _build_ezz_xml(session, document)
+        attachments = [
+            {
+                "Тип": "ЗаказЗаявка",
+                "Подтип": "1110361",
+                "ВерсияФормата": "5.01",
+                "Файл": {
+                    "Имя": filename,
+                    "ДвоичныеДанные": base64.b64encode(xml_bytes).decode(),
+                },
+            }
+        ]
+    elif document.doc_type == "PE":
+        # Официальный формат Saby/ФНС: ПоручениеЭкспедитору, КНД 1110486.
+        filename, xml_bytes = _build_pe_xml(session, document)
+        attachments = [
+            {
+                "Тип": "ПоручениеЭкспедитору",
+                "Подтип": "1110486",
+                "ВерсияФормата": "5.01",
+                "Файл": {
+                    "Имя": filename,
+                    "ДвоичныеДанные": base64.b64encode(xml_bytes).decode(),
+                },
+            }
+        ]
+    elif document.doc_type == "ER":
+        # Официальный формат Saby/ФНС: ЭкспедиторскаяРасписка, КНД 1110489.
+        filename, xml_bytes = _build_er_xml(session, document)
+        attachments = [
+            {
+                "Тип": "ЭкспедиторскаяРасписка",
+                "Подтип": "1110489",
+                "ВерсияФормата": "5.01",
+                "Файл": {
+                    "Имя": filename,
+                    "ДвоичныеДанные": base64.b64encode(xml_bytes).decode(),
+                },
+            }
+        ]
     else:
         filename, encoded = _summary_attachment(session, document)
         # Saby принимает вложение только в формате {"Файл": {...}};

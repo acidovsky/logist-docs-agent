@@ -5,6 +5,9 @@
 ПодготовитьДействие — вложение, ВыполнитьДействие — пустой успех.
 """
 
+import base64
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from app.services import saby_import
@@ -78,6 +81,32 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     calls, params_seen = fake_saby_send
     """ЭЗЗ: документ реально создаётся в Saby черновиком — это успех, не ошибка."""
     deal = _deal_with_counterparty(client, user_headers)
+    fields = client.get(
+        f"/api/deals/{deal['id']}/fields", headers=user_headers
+    ).json()
+    row_ids = {
+        tab["key"]: tab["rows"][0]["id"] for tab in fields["tabs"]
+    }
+    for tab, key, value in (
+        ("cargo", "наименование", "Мебель"),
+        ("cargo", "количество_мест", "8"),
+        ("cargo", "масса_брутто", "1.5"),
+        ("route", "точка_загрузки", "Москва"),
+        ("route", "точка_выгрузки", "Казань"),
+        ("route", "дата_погрузки", "10.12.2026"),
+    ):
+        patched = client.patch(
+            f"/api/deals/{deal['id']}/fields/values",
+            json={
+                "tab": tab,
+                "row_id": row_ids[tab],
+                "field_key": key,
+                "value": value,
+            },
+            headers=user_headers,
+        )
+        assert patched.status_code == 200, patched.text
+
     created_doc = client.post(
         f"/api/deals/{deal['id']}/transport-documents",
         json={"doc_type": "EZZ"},
@@ -96,22 +125,27 @@ def test_send_ezz_creates_draft_in_saby(client, user_headers, fake_saby_send):
     assert body["status"] == "created"  # черновик ещё не подписан/не принят
     assert calls == ["СБИС.ЗаписатьДокумент"]
 
-    # Вложение уходит в Saby в формате Файл (иначе Saby его игнорирует),
-    # внутри — JSON с английскими ключами и данными заказа.
+    # В Saby уходит официальный XML ЗаказЗаявка (КНД 1110361, 5.01)
+    # в формате Файл — не самодельный JSON.
     attachment = params_seen[0]["Документ"]["Вложение"][0]
-    assert "Файл" in attachment
-    assert attachment["Файл"]["Имя"].endswith(".json")
-    import base64
-    import json
-
-    json_payload = json.loads(
-        base64.b64decode(attachment["Файл"]["ДвоичныеДанные"]).decode("utf-8")
-    )
-    assert json_payload["fields"]["counterparties"][0]["name"] == "ООО Клиент"
-    assert all(
-        not any("а" <= ch.lower() <= "я" or ch == "ё" for ch in key)
-        for key in json_payload
-    )
+    assert attachment["Тип"] == "ЗаказЗаявка"
+    assert attachment["Подтип"] == "1110361"
+    assert attachment["ВерсияФормата"] == "5.01"
+    filename = attachment["Файл"]["Имя"]
+    assert filename.startswith("ON_ZAKZVGO_") and filename.endswith(".xml")
+    xml = base64.b64decode(attachment["Файл"]["ДвоичныеДанные"]).decode("cp1251")
+    root = ET.fromstring(xml)
+    assert root.tag == "Файл"
+    document = root.find("Документ")
+    assert document is not None and document.get("КНД") == "1110361"
+    sod = document.find("СодИнфГО")
+    assert sod is not None
+    assert sod.get("КонПунктМрш") == "Казань"
+    assert sod.find("ОпГруз").get("НаимГруз") == "Мебель"
+    assert sod.find("ОпГруз/МасГруз").get("МасБрутЗнач") == "1.5"
+    adr = sod.find("ПунктПод/АдрПунктПод/Адрес/АдрИнф")
+    assert adr is not None and adr.get("АдрТекст") == "Москва"
+    assert sod.find("СвГО/ИдСв/СвЮЛУч").get("НаимОрг") == "ООО Клиент"
 
     docs = client.get(
         f"/api/deals/{deal['id']}/transport-documents", headers=user_headers
