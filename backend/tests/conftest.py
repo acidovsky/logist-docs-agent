@@ -45,6 +45,8 @@ def fresh_db(monkeypatch):
     # В тестах фоновое автообновление черновиков Saby выключаем: потоки
     # ходили бы в реальную БД/Saby. Саму синхронизацию проверяем напрямую.
     monkeypatch.setenv("SABY_DRAFT_AUTOSYNC", "0")
+    # Vision-разбор ходит во внешний DeepSeek — в тестах выключаем.
+    monkeypatch.setenv("DEEPSEEK_VISION", "0")
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:

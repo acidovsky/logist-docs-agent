@@ -64,7 +64,10 @@ TAB_HINTS = {
         '"стс_машина" — номер свидетельства о регистрации ТС '
         '(например, "99 94 152225"), а не фамилия владельца. '
         'Если в тексте вместо марки указано имя или фамилия владельца, '
-        'не заполняй "марка" этим значением.\n'
+        'не заполняй "марка" этим значением. '
+        '"грузоподъемность" для СТС/ПТС — разница между технически '
+        'допустимой максимальной массой и массой в снаряжённом состоянии '
+        'в тоннах (например, 3500 − 1800 = 1.5), а не масса брутто.\n'
     ),
     "counterparties": (
         "Для «Контрагенты»: "
@@ -433,6 +436,154 @@ def _drop_invalid_counterparty_ids(row: dict[str, dict[str, Any]]) -> None:
             del row["контрагент_телефон"]
 
 
+_STS_FULL_MASS_RE = re.compile(
+    r"(технически\s+допусти\w*"
+    r"|разреш[её]нн\w*\s+максимальн\w*"
+    r"|полная\s+мас)",
+    re.IGNORECASE,
+)
+_STS_CURB_MASS_RE = re.compile(
+    r"(снаряж[её]нн|без\s+нагрузки)",
+    re.IGNORECASE,
+)
+
+
+def _parse_mass_number(text: str) -> float | None:
+    """Первое правдоподобное значение массы (кг) из строки СТС/ПТС."""
+    for match in re.finditer(r"\d[\d\s]{2,6}\d|\d{3,5}", text or ""):
+        raw = re.sub(r"\s+", "", match.group(0))
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if 300 <= value <= 60000:
+            return value
+    return None
+
+
+def _mass_after_match(lines: list[str], index: int, match_end: int) -> float | None:
+    """Число массы после подписи: в той же строке или в следующих 3 строках.
+
+    В ЭПТС значение стоит на отдельной строке под подписью, а в СТС —
+    рядом с подписью (иногда обе массы в одной строке).
+    """
+    value = _parse_mass_number(lines[index][match_end:])
+    if value is not None:
+        return value
+    for offset in range(1, 4):
+        next_index = index + offset
+        if next_index >= len(lines):
+            break
+        next_line = lines[next_index]
+        if _STS_FULL_MASS_RE.search(next_line) or _STS_CURB_MASS_RE.search(next_line):
+            break
+        value = _parse_mass_number(next_line)
+        if value is not None:
+            return value
+    return None
+
+
+def _sts_capacity(ocr_text: str) -> str:
+    """Грузоподъёмность из СТС/ПТС: полная масса минус снаряжённая, в тоннах.
+
+    Модель обычно не видит в СТС слова «грузоподъёмность», но на бланке
+    есть «Технически допустимая максимальная масса» и «Масса в снаряжённом
+    состоянии». Разница в тоннах и есть грузоподъёмность (1.5 и т.п.).
+    """
+    lines = [line.strip() for line in (ocr_text or "").splitlines() if line.strip()]
+    full: float | None = None
+    curb: float | None = None
+    for index, line in enumerate(lines):
+        if full is None:
+            full_match = _STS_FULL_MASS_RE.search(line)
+            if full_match:
+                full = _mass_after_match(lines, index, full_match.end())
+        if curb is None:
+            curb_match = _STS_CURB_MASS_RE.search(line)
+            if curb_match:
+                curb = _mass_after_match(lines, index, curb_match.end())
+    if not full or not curb:
+        return ""
+    diff = full - curb
+    if diff < 300:
+        return ""
+    return f"{diff / 1000.0:.3f}".rstrip("0").rstrip(".")
+
+
+def template_fields(
+    ocr_text: str, doc_type: str | None
+) -> dict[str, dict[str, str]]:
+    """Шаблонные поля документа (паспорт/ВУ/СТС) по OCR-тексту.
+
+    Возвращает {вкладка: {поле: значение}}; используется как страховка,
+    когда LLM не увидела номер/марку/тип в OCR.
+    """
+    from . import doc_templates
+
+    normalized = (doc_type or "").casefold()
+    text = ocr_text or ""
+    if "паспорт" in normalized:
+        fields = doc_templates.extract_passport_fields(text)
+        return {"drivers": fields} if fields else {}
+    if "ву" in normalized or "водительск" in normalized:
+        fields = doc_templates.extract_dl_fields(text)
+        return {"drivers": fields} if fields else {}
+    if "стс" in normalized or "свидетельство о регистрации" in text.casefold():
+        fields = doc_templates.extract_sts_fields(text)
+        return {"vehicles": fields} if fields else {}
+    return {}
+
+
+def _apply_template_fields(
+    result: dict[str, list[dict[str, dict[str, Any]]]],
+    ocr_text: str,
+    allowed_keys: set[str],
+    doc_type: str | None,
+) -> None:
+    """Дополнить ответ модели шаблонными полями (только пустые места)."""
+    template = template_fields(ocr_text, doc_type)
+    for tab_key, values in template.items():
+        if tab_key not in allowed_keys or not values:
+            continue
+        rows = result.setdefault(tab_key, [])
+        if not isinstance(rows, list):
+            rows = []
+            result[tab_key] = rows
+        if not rows:
+            rows.append({})
+        if tab_key == "drivers":
+            target = next(
+                (row for row in rows if isinstance(row, dict) and row.get("Водитель_фио")),
+                rows[0],
+            )
+            for key, value in values.items():
+                if not isinstance(value, str) or not value:
+                    continue
+                if key == "Водитель_инн" and any(
+                    isinstance(row.get("Водитель_инн"), dict)
+                    and row["Водитель_инн"].get("value")
+                    for row in rows
+                ):
+                    continue
+                existing = target.get(key)
+                if isinstance(existing, dict) and existing.get("value"):
+                    continue
+                target[key] = {"value": value, "confidence": 0.85}
+            rows[:] = [row for row in rows if row]
+        else:
+            target = rows[0]
+            for key, value in values.items():
+                if not isinstance(value, str) or not value:
+                    continue
+                existing = target.get(key)
+                if isinstance(existing, dict) and existing.get("value"):
+                    # Неверный VIN (не 17 символов) заменяем шаблонным.
+                    if key == "вин" and len(str(existing["value"])) != 17:
+                        target[key] = {"value": value, "confidence": 0.85}
+                    continue
+                target[key] = {"value": value, "confidence": 0.85}
+
+
 def _normalize_result(
     result: dict[str, list[dict[str, dict[str, Any]]]],
     ocr_text: str,
@@ -450,6 +601,24 @@ def _normalize_result(
             entry = row.get("госномер")
             if isinstance(entry, dict):
                 entry["value"] = _normalize_plate(entry["value"])
+        # Грузоподъёмность из масс СТС/ПТС: считаем сами, а не доверяем
+        # модели вычитать числа из скана.
+        capacity = _sts_capacity(ocr_text)
+        if capacity:
+            vehicle_rows = result.get("vehicles", [])
+            if len(vehicle_rows) == 1:
+                vehicle_rows[0]["грузоподъемность"] = {
+                    "value": capacity,
+                    "confidence": 0.9,
+                }
+            elif vehicle_rows:
+                for row in vehicle_rows:
+                    if "грузоподъемность" not in row:
+                        row["грузоподъемность"] = {
+                            "value": capacity,
+                            "confidence": 0.7,
+                        }
+                        break
 
     if "drivers" in allowed_keys:
         rows = result.setdefault("drivers", [])
@@ -522,6 +691,8 @@ def _normalize_result(
                             "value": stripped,
                             "confidence": 0.7,
                         }
+
+    _apply_template_fields(result, ocr_text, allowed_keys, doc_type)
 
     for key in list(result):
         result[key] = sanitize_rows(key, result[key])

@@ -315,6 +315,8 @@ export interface EtrnFieldCheck {
 
 export interface EtrnReconciliation {
   fields: EtrnFieldCheck[]
+  // Черновики Saby ещё перезаписываются — сверку пока не показываем.
+  pending?: boolean
 }
 
 export async function getEtrnReconciliation(

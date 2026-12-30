@@ -1288,6 +1288,8 @@ def parse_transport_order_xml(data: bytes) -> dict[str, dict[str, str]]:
             ("Объем", "объем"),
             ("КолГрМест", "количество_мест"),
             ("СостГруз", "состояние_груза"),
+            ("ВидТар", "вид_тары"),
+            ("СпУпак", "способ_упаковки"),
         ):
             value = _element_text_attr(opis, xml_attr)
             if value:
@@ -1701,6 +1703,8 @@ def parse_forwarder_order_xml(data: bytes) -> dict[str, list[dict[str, str]]]:
                 ("КолГрМест", "количество_мест"),
                 ("Объем", "объем"),
                 ("СостГруз", "состояние_груза"),
+                ("ВидТар", "вид_тары"),
+                ("СпУпак", "способ_упаковки"),
             ):
                 value = _element_text_attr(opis, xml_attr)
                 if value and field_key not in row:

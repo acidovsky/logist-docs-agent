@@ -567,15 +567,22 @@ def get_etrn_reconciliation(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ) -> dict:
-    """Сверка заполненных полей заказа с фактическими данными ЭТрН из Saby."""
+    """Сверка заполненных полей заказа с фактическими данными ЭТрН из Saby.
+
+    Пока черновики Saby перезаписываются после правки полей, возвращаем
+    pending=True без сверки — фронт не показывает ложное «не совпадает»,
+    а после сохранения пересчитывает и показывает актуальный результат.
+    """
     _deal(deal_id, current_user, session)
+    if transport.is_saby_draft_sync_running(deal_id):
+        return {"fields": [], "pending": True}
     transport.refresh_etrn_precheck(session, deal_id)
     from ..services import etrn_reconcile
 
     entries, _changed = etrn_reconcile.reconcile_etrn_fields(
         session, deal_id, persist=False
     )
-    return {"fields": entries}
+    return {"fields": entries, "pending": False}
 
 
 @router.get("/deals/{deal_id}/sync-errors", response_model=list[SyncErrorRead])

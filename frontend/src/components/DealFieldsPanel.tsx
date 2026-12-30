@@ -30,6 +30,7 @@ import {
   getRoutePoints,
   getTransportDocuments,
   type EtrnFieldCheck,
+  type EtrnReconciliation,
 } from '../api/transport'
 import {
   fromDateInputValue,
@@ -539,23 +540,33 @@ export default function DealFieldsPanel({
   const reconciliationQuery = useQuery({
     queryKey: ['etrn-reconciliation', dealId],
     queryFn: () => getEtrnReconciliation(dealId),
+    // Пока черновики Saby перезаписываются после правки поля, сервер
+    // отдаёт pending — опрашиваем сверку, чтобы после сохранения сразу
+    // показать «совпадает» (или реальное расхождение).
+    refetchInterval: (query) =>
+      query.state.data?.pending ? 1500 : false,
   })
+  const reconciliationPending = Boolean(reconciliationQuery.data?.pending)
   // Ключ по идентификатору строки: сверка проверяет каждую запись вкладки,
   // а не только первую. Плоский ключ оставляем для совместимости со старым
   // форматом ответа.
   const reconByKey = new Map<string, EtrnFieldCheck>(
-    (reconciliationQuery.data?.fields ?? []).flatMap((item) => {
-      const keys = [`${item.tab}:${item.field_key}`]
-      if (item.row_id) keys.push(`${item.tab}:${item.row_id}:${item.field_key}`)
-      if (item.row_index !== undefined) {
-        keys.push(`${item.tab}#${item.row_index}:${item.field_key}`)
-      }
-      return keys.map((key) => [key, item] as const)
-    }),
+    (reconciliationPending ? [] : (reconciliationQuery.data?.fields ?? [])).flatMap(
+      (item) => {
+        const keys = [`${item.tab}:${item.field_key}`]
+        if (item.row_id) keys.push(`${item.tab}:${item.row_id}:${item.field_key}`)
+        if (item.row_index !== undefined) {
+          keys.push(`${item.tab}#${item.row_index}:${item.field_key}`)
+        }
+        return keys.map((key) => [key, item] as const)
+      },
+    ),
   )
-  const discrepancyEntries = (reconciliationQuery.data?.fields ?? []).filter(
-    (item) => item.status !== 'match',
-  )
+  const discrepancyEntries = reconciliationPending
+    ? []
+    : (reconciliationQuery.data?.fields ?? []).filter(
+        (item) => item.status !== 'match',
+      )
   // Вкладка хранится в адресе, чтобы из списка сделок можно было открыть нужный раздел.
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedTab = searchParams.get('tab')
@@ -704,6 +715,12 @@ export default function DealFieldsPanel({
     // (у черновиков Saby появляется бейдж «Не сохранено в Saby»).
     queryClient.invalidateQueries({ queryKey: ['sync-errors', dealId] })
     queryClient.invalidateQueries({ queryKey: ['transport-documents', dealId] })
+    // До ответа сервера скрываем старые отметки «не совпадает»: пока идёт
+    // перезапись черновиков Saby, сверка вернётся с pending=True.
+    queryClient.setQueryData<EtrnReconciliation>(
+      ['etrn-reconciliation', dealId],
+      (previous) => (previous ? { ...previous, pending: true } : previous),
+    )
     queryClient.invalidateQueries({ queryKey: ['etrn-reconciliation', dealId] })
   }
 
@@ -1609,9 +1626,12 @@ export default function DealFieldsPanel({
                               <span className="block font-semibold">
                                 {field.label}: {problem.message}
                               </span>
-                              <span className="mt-1 block">
-                                {problem.detail}
-                              </span>
+                              {problem.detail &&
+                                problem.detail !== problem.message && (
+                                  <span className="mt-1 block">
+                                    {problem.detail}
+                                  </span>
+                                )}
                               {currentValue.trim() && (
                                 <span className="mt-1 block opacity-75">
                                   Значение сейчас: «{currentValue.trim()}»

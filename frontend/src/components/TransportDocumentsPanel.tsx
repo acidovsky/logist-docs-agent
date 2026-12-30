@@ -394,8 +394,10 @@ export default function TransportDocumentsPanel({
     },
   })
 
+  // Источник нажатия ('header' | 'row' | 'point') нужен только для того,
+  // чтобы индикатор показывался на нажатой кнопке, а не на всех сразу.
   const generateMutation = useMutation({
-    mutationFn: () => generateEtrn(dealId),
+    mutationFn: (_source: string) => generateEtrn(dealId),
     onSuccess: () => {
       setError('')
       refresh()
@@ -531,6 +533,28 @@ export default function TransportDocumentsPanel({
     },
     onError: (err: unknown) => setError(getErrorMessage(err)),
   })
+
+  // Какой именно документ/тип обрабатывается сейчас: индикатор и
+  // блокировка кнопки показываются только на нажатой кнопке, а не на всех.
+  const savingDraftId = saveDraftMutation.isPending
+    ? saveDraftMutation.variables
+    : undefined
+  const sendingId = sendMutation.isPending ? sendMutation.variables : undefined
+  const syncingType = syncMutation.isPending
+    ? syncMutation.variables?.[0]
+    : undefined
+  const creatingType = createDocMutation.isPending
+    ? createDocMutation.variables
+    : undefined
+  const correctingId = correctMutation.isPending
+    ? correctMutation.variables
+    : undefined
+  const refreshingId = refreshMutation.isPending
+    ? refreshMutation.variables
+    : undefined
+  const generatingSource = generateMutation.isPending
+    ? generateMutation.variables
+    : undefined
 
   // Разрешение конфликта с Saby: оставить наше значение или принять из Saby.
   const resolveConflictMutation = useMutation({
@@ -771,11 +795,11 @@ export default function TransportDocumentsPanel({
             return (
               <button
                 type="button"
-                disabled={generateMutation.isPending}
-                onClick={() => generateMutation.mutate()}
+                disabled={generatingSource === 'header'}
+                onClick={() => generateMutation.mutate('header')}
                 className="rounded bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                {generateMutation.isPending ? 'Создаём…' : label}
+                {generatingSource === 'header' ? 'Создаём…' : label}
               </button>
             )
           })()}
@@ -896,18 +920,20 @@ export default function TransportDocumentsPanel({
                           })() && (
                           <button
                             type="button"
-                            disabled={generateMutation.isPending}
-                            onClick={() => generateMutation.mutate()}
+                            disabled={generatingSource === 'row'}
+                            onClick={() => generateMutation.mutate('row')}
                             className="min-h-9 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:opacity-50"
                           >
-                            Сгенерировать
+                            {generatingSource === 'row'
+                              ? 'Создаём…'
+                              : 'Сгенерировать'}
                           </button>
                         )}
                         {/* Уже созданный документ (например, заказ-заявка) не предлагаем создавать второй раз. */}
                         {!readOnly && type !== 'ETRN' && !latest && (
                           <button
                             type="button"
-                            disabled={createDocMutation.isPending}
+                            disabled={creatingType === type}
                             onClick={() => createDocMutation.mutate(type)}
                             className="min-h-9 rounded-lg border-2 border-blue-400 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 shadow-sm transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
@@ -917,12 +943,12 @@ export default function TransportDocumentsPanel({
                         {!readOnly && type !== 'DO' && (
                           <button
                             type="button"
-                            disabled={syncMutation.isPending}
+                            disabled={syncingType === type}
                             onClick={() => syncMutation.mutate([type])}
                             title="Загрузить из Saby: подтянуть документы контрагентов сделки"
                             className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 shadow-sm transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {syncMutation.isPending ? '⏳ Загружаем' : 'Загрузить'}
+                            {syncingType === type ? '⏳ Загружаем' : 'Загрузить'}
                           </button>
                         )}
                         {latest && type === 'ETRN' && (
@@ -943,7 +969,7 @@ export default function TransportDocumentsPanel({
                           !latest.saby_doc_id && (
                           <button
                             type="button"
-                            disabled={sendMutation.isPending}
+                            disabled={sendingId === latest.id}
                             onClick={() => sendMutation.mutate(latest.id)}
                             className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
@@ -956,12 +982,12 @@ export default function TransportDocumentsPanel({
                           isDraftDocument(latest) && (
                           <button
                             type="button"
-                            disabled={saveDraftMutation.isPending}
+                            disabled={savingDraftId === latest.id}
                             onClick={() => saveDraftMutation.mutate(latest.id)}
                             title="Сохранить текущие поля заказа в черновик Saby"
                             className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {saveDraftMutation.isPending ? '⏳ Сохраняем' : 'Сохранить'}
+                            {savingDraftId === latest.id ? '⏳ Сохраняем' : 'Сохранить'}
                           </button>
                         )}
                         {/* Корректировка в Saby API предусмотрена только для ЭТрН
@@ -972,7 +998,7 @@ export default function TransportDocumentsPanel({
                           !isDraftDocument(latest) && (
                           <button
                             type="button"
-                            disabled={correctMutation.isPending}
+                            disabled={correctingId === latest.id}
                             onClick={() => correctMutation.mutate(latest.id)}
                             className="min-h-9 rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 shadow-sm transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
@@ -1266,8 +1292,8 @@ export default function TransportDocumentsPanel({
                           {!readOnly && (
                             <button
                               type="button"
-                              disabled={generateMutation.isPending}
-                              onClick={() => generateMutation.mutate()}
+                              disabled={generatingSource === 'point'}
+                              onClick={() => generateMutation.mutate('point')}
                               className="rounded-full bg-blue-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                             >
                               Создать ЭТрН для этой выгрузки
@@ -1609,7 +1635,7 @@ export default function TransportDocumentsPanel({
               {!readOnly && drawerDocument.saby_doc_id && (
                 <button
                   type="button"
-                  disabled={refreshMutation.isPending}
+                  disabled={refreshingId === drawerDocument.id}
                   onClick={() => refreshMutation.mutate(drawerDocument.id)}
                   className="min-h-9 rounded-lg border-2 border-indigo-400 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
                 >
@@ -1621,11 +1647,11 @@ export default function TransportDocumentsPanel({
                 isDraftDocument(drawerDocument) && (
                   <button
                     type="button"
-                    disabled={saveDraftMutation.isPending}
+                    disabled={savingDraftId === drawerDocument.id}
                     onClick={() => saveDraftMutation.mutate(drawerDocument.id)}
                     className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
-                    {saveDraftMutation.isPending
+                    {savingDraftId === drawerDocument.id
                       ? '⏳ Сохраняем'
                       : 'Сохранить в Saby'}
                   </button>
@@ -1639,7 +1665,7 @@ export default function TransportDocumentsPanel({
                 ) && (
                 <button
                   type="button"
-                  disabled={sendMutation.isPending}
+                  disabled={sendingId === drawerDocument.id}
                   onClick={() => sendMutation.mutate(drawerDocument.id)}
                   className="min-h-9 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >

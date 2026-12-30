@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from typing import Any
 
@@ -184,8 +185,12 @@ def normalize_vin(value: str) -> str:
     относится к конкретному автомобилю.
     """
     text = (value or "").translate(_CYRILLIC_TO_LATIN).upper()
+    # В VIN букв O, I, Q не бывает — OCR часто путает их с 0/1.
+    text = text.replace("O", "0").replace("Q", "0").replace("I", "1")
     text = re.sub(r"[^A-Z0-9]", "", text)
-    if len(text) not in {15, 16, 17, 18}:
+    # VIN — строго 17 символов; обрезанные 15-значные номера (часто это
+    # номер шасси/кузова) за VIN не принимаем.
+    if len(text) != 17:
         return ""
     return text
 
@@ -209,7 +214,42 @@ def is_valid_sts(value: str) -> bool:
     return 9 <= len(_digits(value)) <= 11
 
 
+def _normalize_phone_value(values: dict[str, Any], key: str) -> None:
+    """Оставить в телефоне только цифры; короткий/битый номер убрать."""
+    phone = _text(values, key)
+    if not phone:
+        return
+    digits = _digits(phone)
+    if len(digits) not in {10, 11}:
+        _drop(values, key)
+        return
+    _set(values, key, digits)
+
+
+def is_valid_date(value: str) -> bool:
+    """Дата в формате ДД.ММ.ГГГГ и существующая в календаре."""
+    text = (value or "").strip()
+    if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", text):
+        return False
+    try:
+        parsed = dt.datetime.strptime(text, "%d.%m.%Y")
+    except ValueError:
+        return False
+    return 1900 <= parsed.year <= 2100
+
+
+def _sanitize_dates(values: dict[str, Any]) -> None:
+    """Убрать невалидные даты (например, «14.14.2018» от OCR/модели)."""
+    for key in list(values.keys()):
+        if "дата" not in key.casefold():
+            continue
+        value = _text(values, key)
+        if value and not is_valid_date(value):
+            _drop(values, key)
+
+
 def _sanitize_counterparty(values: dict[str, Any]) -> None:
+    _sanitize_dates(values)
     name = _text(values, _CP_NAME)
     if name and not looks_like_org_name(name):
         _drop(values, _CP_NAME)
@@ -220,25 +260,44 @@ def _sanitize_counterparty(values: dict[str, Any]) -> None:
         digits = _digits(_text(values, key))
         if digits and len(digits) not in lengths:
             _drop(values, key)
-    phone = _digits(_text(values, _CP_PHONE))
-    if phone and len(phone) < 10:
-        _drop(values, _CP_PHONE)
+    _normalize_phone_value(values, _CP_PHONE)
 
 
 def _sanitize_driver(values: dict[str, Any]) -> None:
+    _sanitize_dates(values)
     fio = _text(values, _FIO)
     if fio and not looks_like_person_name(fio):
         _drop(values, _FIO)
     inn = _digits(_text(values, _INN))
     if inn and len(inn) not in {10, 12}:
         _drop(values, _INN)
+    elif inn:
+        _set(values, _INN, inn)
     for key in (_PASSPORT, _DL):
         value = _text(values, key)
-        if value and not is_valid_document_number(value):
+        if not value:
+            continue
+        digits = _digits(value)
+        if len(digits) < 10:
             _drop(values, key)
+            continue
+        # Единый формат: паспорт «1234 567890», ВУ «12 34 567890».
+        if key == _PASSPORT:
+            _set(values, key, f"{digits[:4]} {digits[4:10]}")
+        else:
+            _set(values, key, f"{digits[:2]} {digits[2:4]} {digits[4:10]}")
+    _normalize_phone_value(values, "Водитель_телефон")
+    # ИНН не может совпадать с номером паспорта или ВУ — модель часто
+    # записывает номер документа в ИНН водителя.
+    inn = _digits(_text(values, _INN))
+    if inn and any(
+        _digits(_text(values, key)) == inn for key in (_PASSPORT, _DL)
+    ):
+        _drop(values, _INN)
 
 
 def _sanitize_vehicle(values: dict[str, Any]) -> None:
+    _sanitize_dates(values)
     for key in ("тип", "тип_тс", "марка", "модель"):
         value = _text(values, key)
         if not value:
@@ -246,8 +305,15 @@ def _sanitize_vehicle(values: dict[str, Any]) -> None:
         if value.casefold() in _VEHICLE_NOISE:
             _drop(values, key)
         elif not re.search(r"[A-Za-zА-Яа-яЁё]", value):
-            # В марке/типе не может быть только цифр или номера документа.
-            _drop(values, key)
+            digits = _digits(value)
+            if key in ("марка", "модель"):
+                # Цифровая марка/модель бывает на бланке (например,
+                # «28188-0000010», «270700»), но не длинный номер документа.
+                if len(digits) >= 9 and not re.search(r"[^0-9\s]", value):
+                    _drop(values, key)
+            else:
+                # В типе ТС только цифр быть не может.
+                _drop(values, key)
     vin = _text(values, _VIN)
     if vin:
         normalized = normalize_vin(vin)

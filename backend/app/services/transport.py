@@ -648,7 +648,12 @@ def refresh_etrn_precheck(session: Session, deal_id: int) -> None:
     предупреждения (поле уже заполнили) закрываются, недостающие — заводятся
     заново. Также освежает снимок данных ЭТрН, чтобы отметки «Не заполнено»
     в документе не висели со старых значений.
+
+    Пока черновики Saby перезаписываются в фоне, сверку не пересчитываем:
+    иначе по старому снимку ЭТрН на мгновение появится ложное «не совпадает».
     """
+    if is_saby_draft_sync_running(deal_id):
+        return
     documents = list(
         session.exec(
             select(TransportDocument).where(
@@ -799,6 +804,12 @@ _draft_sync_running: set[int] = set()
 _draft_sync_generation: dict[int, int] = {}
 
 
+def is_saby_draft_sync_running(deal_id: int) -> bool:
+    """Идёт ли сейчас фоновая перезапись черновиков Saby по заказу."""
+    with _draft_sync_lock:
+        return deal_id in _draft_sync_running
+
+
 def schedule_saby_draft_sync(deal_id: int) -> None:
     """Запустить фоновое (с задержкой) обновление черновиков Saby по заказу."""
     if os.environ.get("SABY_DRAFT_AUTOSYNC", "1") == "0":
@@ -944,6 +955,9 @@ def save_draft_to_saby(
         author_user_id=author_user_id,
     )
     session.commit()
+    # Черновик уже перезаписан в Saby — пересчитываем сверку по свежему снимку.
+    refresh_etrn_precheck(session, document.deal_id)
+    session.commit()
     session.refresh(document)
     return document
 
@@ -966,11 +980,22 @@ def _saby_draft_sync_worker(deal_id: int) -> None:
                 sync_dirty_saby_drafts(session, deal_id)
         except Exception:  # noqa: BLE001 — фоновый поток не должен падать
             pass
+        finished = False
         with _draft_sync_lock:
             if _draft_sync_generation.get(deal_id, 0) == generation:
                 _draft_sync_running.discard(deal_id)
                 _draft_sync_generation.pop(deal_id, None)
-                return
+                finished = True
+        if finished:
+            # Черновики Saby перезаписаны — пересчитываем сверку по свежему
+            # снимку ЭТрН, чтобы «≠» не оставалось после сохранения.
+            try:
+                with Session(engine) as session:
+                    refresh_etrn_precheck(session, deal_id)
+                    session.commit()
+            except Exception:  # noqa: BLE001 — фоновый поток не должен падать
+                pass
+            return
 
 
 def on_deal_changed(
@@ -984,9 +1009,11 @@ def on_deal_changed(
     marked = mark_saby_drafts_dirty(session, deal_id) if mark_dirty else []
     if marked:
         session.commit()
-    refresh_etrn_precheck(session, deal_id)
+    # Сначала запускаем перезапись черновиков Saby (пока она идёт, сверка
+    # отдаётся как pending), и только потом пересчитываем проверки ЭТрН.
     if marked:
         schedule_saby_draft_sync(deal_id)
+    refresh_etrn_precheck(session, deal_id)
 
 
 def send_to_saby(

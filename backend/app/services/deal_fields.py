@@ -133,6 +133,110 @@ def _infer_lease_roles(payload: dict[str, Any]) -> None:
         }
 
 
+_DRIVER_IDENTITY_KEYS = (
+    "Водитель_инн",
+    "паспорт_серия_номер",
+    "ву_серия_номер",
+    "Водитель_телефон",
+)
+
+
+def _clean_driver_conflicts(payload: dict[str, Any]) -> None:
+    """Убрать невозможные совпадения номеров у водителей.
+
+    Модель иногда записывает номер СТС/паспорта/ВУ в ИНН водителя или
+    приписывает один паспорт двум разным ФИО. Ручные значения не трогаем.
+    """
+    tabs = payload.get("tabs", {})
+    vehicle_ids: set[str] = set()
+    for row in tabs.get("vehicles", []):
+        if not isinstance(row, dict):
+            continue
+        for key in ("стс_машина", "стс_прицеп", "вин", "госномер"):
+            digits = _digits(_value(row, key))
+            if len(digits) >= 6:
+                vehicle_ids.add(digits)
+
+    drivers = [
+        row for row in tabs.get("drivers", []) if isinstance(row, dict)
+    ]
+    if not drivers:
+        return
+
+    # 1. ИНН, равный номеру паспорта/ВУ/СТС — это номер документа, а не ИНН.
+    for row in drivers:
+        values = row.get("values", {})
+        entry = values.get("Водитель_инн")
+        if not isinstance(entry, dict) or entry.get("source") == "manual":
+            continue
+        inn = _digits(_value(row, "Водитель_инн"))
+        if len(inn) < 6:
+            continue
+        if inn in vehicle_ids or any(
+            _digits(_value(row, key)) == inn
+            for key in ("паспорт_серия_номер", "ву_серия_номер")
+        ):
+            values.pop("Водитель_инн", None)
+
+    # 2. Один паспорт/ВУ у двух разных ФИО: оставляем его у более
+    # заполненной записи (с ручными значениями и другими полями).
+    for key in ("паспорт_серия_номер", "ву_серия_номер"):
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in drivers:
+            digits = _digits(_value(row, key))
+            if len(digits) >= 10:
+                groups.setdefault(digits, []).append(row)
+        for rows in groups.values():
+            if len(rows) < 2:
+                continue
+            owner = max(
+                rows,
+                key=lambda row: (
+                    _manual_count(row),
+                    _filled_count(row),
+                    1 if row.get("doc_sets") else 0,
+                ),
+            )
+            for row in rows:
+                if row is owner:
+                    continue
+                entry = row.get("values", {}).get(key)
+                if isinstance(entry, dict) and entry.get("source") != "manual":
+                    row["values"].pop(key, None)
+
+    # 3. OCR-строка только с ФИО (без идентификаторов) не нужна, если в
+    # сделке есть полноценный водитель хотя бы с одним идентификатором.
+    has_full_driver = any(
+        any(_digits(_value(row, key)) for key in _DRIVER_IDENTITY_KEYS)
+        for row in drivers
+    )
+    if has_full_driver:
+        kept = []
+        for row in drivers:
+            values = row.get("values", {})
+            has_manual = any(
+                isinstance(entry, dict) and entry.get("source") == "manual"
+                for entry in values.values()
+            )
+            has_id = any(
+                _digits(_value(row, key)) for key in _DRIVER_IDENTITY_KEYS
+            )
+            has_name = bool(_value(row, "Водитель_фио"))
+            has_ocr = any(
+                isinstance(entry, dict) and entry.get("source") == "ocr"
+                for entry in values.values()
+            )
+            if (
+                row.get("placeholder")
+                or has_manual
+                or has_id
+                or not has_name
+                or not has_ocr
+            ):
+                kept.append(row)
+        tabs["drivers"] = kept
+
+
 def _normalize_payload(payload: dict[str, Any], deal_id: int) -> dict[str, Any]:
     """Привести сохранённые данные к актуальной схеме."""
     tabs = payload.setdefault("tabs", {})
@@ -212,6 +316,8 @@ def _normalize_payload(payload: dict[str, Any], deal_id: int) -> dict[str, Any]:
     # Роль контрагента — это его положение в сделке, а не форма регистрации.
     _clean_roles(payload)
     _infer_lease_roles(payload)
+    # Один номер не должен дублироваться в несвязанных полях/записях.
+    _clean_driver_conflicts(payload)
 
     # Удаляем вкладки, которых больше нет в схеме.
     for key in list(tabs.keys()):
@@ -1061,16 +1167,95 @@ def merge_document(
 ) -> None:
     """Извлечь поля документа в указанный раздел (или во все, если не задан)."""
     extracted = extract_fields(document.ocr_text or "", document.doc_type, tab_key)
-    if not extracted:
-        return
-
     record = get_or_create(session, deal_id)
     payload = _normalize_payload(copy.deepcopy(record.rows), deal_id)
+
+    # Вкладки, добавленные vision (например, СТС из составного PDF, которое
+    # классифицировано как ВУ): их тоже нужно обработать, а не отбрасывать.
+    vision_tabs: set[str] = set()
+    # Для паспорта, ВУ и СТС дополнительно распознаём бланк по изображению
+    # (DeepSeek vision): даже если одно поле заполнено, на скане могут быть
+    # другие документы (составной PDF, паспорт на фото «ВУ» и т.п.).
+    if document.doc_type in {"Паспорт", "ВУ", "СТС"}:
+        try:
+            from . import vision_extractor
+
+            if vision_extractor.enabled():
+                vision_fields = vision_extractor.extract_fields(
+                    document.file_path, document.doc_type
+                )
+                name = (document.filename or "").casefold()
+                allow_drivers = document.doc_type in {"Паспорт", "ВУ"} or any(
+                    marker in name for marker in ("паспорт", "вод", "ву")
+                )
+                allow_vehicles = document.doc_type == "СТС" or "стс" in name
+                existing_drivers = [
+                    (row, _value(row, "Водитель_фио"))
+                    for row in (payload.get("tabs", {}).get("drivers") or [])
+                    if isinstance(row, dict) and _value(row, "Водитель_фио")
+                ]
+                for vtab, vvals in vision_fields.items():
+                    if vtab == "drivers" and not allow_drivers:
+                        continue
+                    if vtab == "vehicles" and not allow_vehicles:
+                        continue
+                    if vtab == "drivers" and len(existing_drivers) == 1:
+                        existing_row, fio_value = existing_drivers[0]
+                        needs_passport = "паспорт" in (
+                            document.doc_type.casefold() + " " + name
+                        )
+                        needs_dl = document.doc_type == "ВУ" or "вод" in name
+                        target_field = (
+                            "паспорт_серия_номер"
+                            if needs_passport
+                            else ("ву_серия_номер" if needs_dl else "")
+                        )
+                        if target_field and not _value(
+                            existing_row, target_field
+                        ):
+                            # Привязываем паспорт/ВУ к уже существующему
+                            # водителю, а не создаём нового по ФИО с фото.
+                            vvals["Водитель_фио"] = fio_value
+                    rows = extracted.setdefault(vtab, [])
+                    if not rows or not isinstance(rows[0], dict):
+                        rows.insert(0, {})
+                    if vtab != tab_key:
+                        vision_tabs.add(vtab)
+                    for field_key, value in vvals.items():
+                        existing = rows[0].get(field_key)
+                        if isinstance(existing, dict) and existing.get("value"):
+                            # Номер СТС из vision надёжнее: LLM иногда пишет
+                            # туда номер кузова, и страницы СТС не сливаются.
+                            if (
+                                field_key == "стс_машина"
+                                and _digits(str(existing["value"]))
+                                != _digits(value)
+                            ):
+                                rows[0][field_key] = {
+                                    "value": value,
+                                    "confidence": 0.95,
+                                }
+                            continue
+                        rows[0][field_key] = {
+                            "value": value,
+                            "confidence": 0.9,
+                        }
+        except Exception:  # noqa: BLE001 — vision не должен ломать импорт
+            logger.exception(
+                "Vision-разбор документа %s не удался", document.filename
+            )
+
+    if not extracted:
+        return
 
     for extracted_tab_key, extracted_rows in extracted.items():
         # Дополнительная защита: даже если модель вернула другие вкладки,
         # документ заполняет только выбранный раздел.
-        if tab_key and extracted_tab_key != tab_key:
+        if (
+            tab_key
+            and extracted_tab_key != tab_key
+            and extracted_tab_key not in vision_tabs
+        ):
             continue
         tab = TAB_BY_KEY.get(extracted_tab_key)
         if tab is None:

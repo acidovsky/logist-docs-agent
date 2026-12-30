@@ -10,6 +10,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+# Картинки, которые Word умеет отдавать как обычные растровые файлы
+# (EMF/WMF без дополнительных плагинов Pillow не открывает).
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif", ".webp"}
+_JPEG_START = b"\xff\xd8\xff"
+_PNG_START = b"\x89PNG\r\n\x1a\n"
+_PNG_END = b"IEND\xaeB`\x82"
+
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 DOCX_PARTS = (
     "word/document.xml",
@@ -40,6 +47,76 @@ def extract_docx_text(file_path: Path) -> str:
                 if line.strip():
                     lines.append(line)
     return "\n".join(lines)
+
+
+def extract_docx_images(file_path: Path) -> list[bytes]:
+    """Достать растровые картинки из .docx (word/media).
+
+    В Word-документ часто вставляют сканы паспорта, СТС или ВУ — их нужно
+    распознать отдельно, даже если рядом есть текст.
+    """
+    images: list[bytes] = []
+    with zipfile.ZipFile(file_path) as archive:
+        for name in archive.namelist():
+            if not name.startswith("word/media/"):
+                continue
+            if Path(name).suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            try:
+                data = archive.read(name)
+            except Exception:  # noqa: BLE001 — одна битая картинка не критична
+                continue
+            if data:
+                images.append(data)
+    return images
+
+
+def _find_embedded_images(data: bytes) -> list[bytes]:
+    """Найти в бинарном потоке .doc встроенные JPEG/PNG."""
+    images: list[bytes] = []
+    max_size = 30 * 1024 * 1024
+    position = 0
+    while True:
+        jpeg_at = data.find(_JPEG_START, position)
+        png_at = data.find(_PNG_START, position)
+        starts = [value for value in (jpeg_at, png_at) if value >= 0]
+        if not starts:
+            break
+        start = min(starts)
+        if data.startswith(_PNG_START, start):
+            end = data.find(_PNG_END, start)
+            if end < 0:
+                break
+            end += len(_PNG_END)
+        else:
+            end = data.find(b"\xff\xd9", start + 3)
+            if end < 0:
+                break
+            end += 2
+        if end - start > max_size:
+            position = end
+            continue
+        images.append(data[start:end])
+        position = end
+    return images
+
+
+def extract_doc_images(file_path: Path) -> list[bytes]:
+    """Достать встроенные картинки из legacy .doc (OLE2)."""
+    import olefile  # установлен в requirements.txt
+
+    images: list[bytes] = []
+    with olefile.OleFileIO(str(file_path)) as ole:
+        for entry in ole.listdir():
+            name = "/".join(entry)
+            lowered = name.lower()
+            if lowered in ("worddocument", "data") or lowered.startswith("wordmedia"):
+                try:
+                    stream = ole.openstream(entry).read()
+                except Exception:  # noqa: BLE001
+                    continue
+                images.extend(_find_embedded_images(stream))
+    return images
 
 
 def _piece_table(word: bytes, table: bytes) -> list[str]:

@@ -703,3 +703,100 @@ def test_sync_expeditor_loads_both_directions_and_creates_pe_er(
     assert by_number["2"]["doc_type"] == "PE"
     assert by_number["3"]["doc_type"] == "ER"
 
+
+def test_reconciliation_pending_while_draft_sync_runs(
+    client, user_headers, db_session, monkeypatch
+):
+    """Пока черновики Saby перезаписываются, сверка отдаётся как pending."""
+    deal = _deal_with_counterparty(client, user_headers)
+    _patch_field(client, user_headers, deal["id"], "cargo", "наименование", "Мебель")
+    created = client.post(
+        f"/api/deals/{deal['id']}/transport-documents",
+        json={"doc_type": "ETRN"},
+        headers=user_headers,
+    )
+    from app.models import TransportDocument
+
+    doc = db_session.get(TransportDocument, created.json()["id"])
+    doc.saby_doc_id = "saby-pending-1"
+    payload = dict(doc.payload or {})
+    payload["saby"] = {
+        "id": "saby-pending-1",
+        "state": "Документ редактируется",
+        "etrn_fields": {"cargo.name": "Старое"},
+    }
+    doc.payload = payload
+    db_session.add(doc)
+    db_session.commit()
+
+    monkeypatch.setattr(
+        transport, "is_saby_draft_sync_running", lambda deal_id: True
+    )
+    pending = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    )
+    assert pending.status_code == 200, pending.text
+    assert pending.json() == {"fields": [], "pending": True}
+
+    monkeypatch.setattr(
+        transport, "is_saby_draft_sync_running", lambda deal_id: False
+    )
+    done = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    )
+    assert done.json()["pending"] is False
+    by_key = {
+        (item["tab"], item["field_key"]): item
+        for item in done.json()["fields"]
+    }
+    assert by_key[("cargo", "наименование")]["status"] == "mismatch"
+
+
+def test_reconciliation_matches_after_draft_saved_to_saby(
+    client, user_headers, fake_saby, db_session, monkeypatch
+):
+    """После перезаписи черновика в Saby сверка показывает совпадение."""
+    from app.services import etrn_reconcile
+
+    deal = _deal_with_counterparty(client, user_headers)
+    _patch_field(client, user_headers, deal["id"], "cargo", "наименование", "Старое")
+    sent = _send_etrn(client, user_headers, deal["id"])
+    doc_id = sent["id"]
+
+    from app.models import TransportDocument
+
+    doc = db_session.get(TransportDocument, doc_id)
+    payload = dict(doc.payload or {})
+    saby_info = dict(payload.get("saby") or {})
+    saby_info["etrn_fields"] = {"cargo.name": "Старое"}
+    payload["saby"] = saby_info
+    doc.payload = payload
+    db_session.add(doc)
+    db_session.commit()
+
+    _patch_field(client, user_headers, deal["id"], "cargo", "наименование", "Мебель")
+    before = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    ).json()
+    before_by_key = {
+        (item["tab"], item["field_key"]): item for item in before["fields"]
+    }
+    assert before_by_key[("cargo", "наименование")]["status"] == "mismatch"
+
+    # Saby вернул XML с актуальным значением — снимок ЭТрН обновляется.
+    monkeypatch.setattr(
+        etrn_reconcile,
+        "etrn_fields_from_attachments",
+        lambda attachments: {"cargo.name": "Мебель"},
+    )
+    processed = transport.sync_dirty_saby_drafts(db_session, deal["id"])
+    assert processed == 1
+
+    after = client.get(
+        f"/api/deals/{deal['id']}/etrn-reconciliation", headers=user_headers
+    ).json()
+    by_key = {
+        (item["tab"], item["field_key"]): item for item in after["fields"]
+    }
+    assert by_key[("cargo", "наименование")]["status"] == "match"
+
