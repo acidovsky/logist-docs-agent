@@ -22,6 +22,8 @@ import {
   type SabyCounterparty,
 } from '../api/types'
 import { FilesDrawerTab } from './FilesDrawer'
+import AutocompleteInput from './AutocompleteInput'
+import { AUTOCOMPLETE_FIELD_KEYS } from '../api/autocomplete'
 import { getValidationSettings } from '../api/validation'
 import {
   getEtrnReconciliation,
@@ -1017,9 +1019,13 @@ export default function DealFieldsPanel({
 
   // Сохраняем поле по blur, если значение действительно изменилось.
   // Дату с запятой/слэшем вместо точки исправляем автоматически на месте.
-  function commitField(rowId: string, field: FieldValue): void {
+  function commitField(
+    rowId: string,
+    field: FieldValue,
+    explicitValue?: string,
+  ): void {
     const inputId = draftKey(rowId, field.key)
-    let nextValue = (drafts[inputId] ?? '').trim()
+    let nextValue = (explicitValue ?? drafts[inputId] ?? '').trim()
     if (isDateFieldKey(field.key)) {
       const corrected = autoCorrectDate(nextValue)
       if (corrected && corrected !== nextValue) {
@@ -1763,6 +1769,32 @@ export default function DealFieldsPanel({
                               <option value={currentValue}>{currentValue}</option>
                             )}
                         </select>
+                      ) : AUTOCOMPLETE_FIELD_KEYS.has(field.key) &&
+                        !READONLY_TAB_KEYS.has(currentTab.key) ? (
+                        <AutocompleteInput
+                          fieldKey={field.key}
+                          value={currentValue}
+                          label={field.label}
+                          dataDealField={`${currentTab.key}:${row.id}:${field.key}`}
+                          disabled={tabReadOnly}
+                          onChange={(next) =>
+                            setDrafts((previous) => ({
+                              ...previous,
+                              [inputId]: next,
+                            }))
+                          }
+                          onBlur={() => commitField(row.id, field)}
+                          onCommit={(next) =>
+                            commitField(row.id, field, next)
+                          }
+                          className={`mt-1.5 min-h-12 w-full rounded-lg border px-3 py-2.5 text-base disabled:bg-slate-50 disabled:text-slate-500 ${
+                            problem?.kind === 'format'
+                              ? 'border-red-400 bg-red-50 focus:border-red-500'
+                              : problem?.kind === 'empty'
+                                ? 'border-amber-400 focus:border-amber-500'
+                                : 'border-slate-300 focus:border-slate-600'
+                          }`}
+                        />
                       ) : (
                         <input
                           aria-label={field.label}

@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 from .database import create_db_and_tables, engine
 from . import models  # noqa: F401 — регистрация моделей в метаданных
 from .routers import auth as auth_router
+from .routers import autocomplete as autocomplete_router
 from .routers import deals as deals_router
 from .routers import documents as documents_router
 from .routers import fields as fields_router
@@ -223,6 +224,7 @@ app.include_router(test_run_router.router)
 app.include_router(transport_router.router)
 app.include_router(users_router.router)
 app.include_router(validation_settings_router.router)
+app.include_router(autocomplete_router.router)
 
 
 @app.get("/api/health")
