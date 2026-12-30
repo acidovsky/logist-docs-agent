@@ -696,3 +696,47 @@ class TimelineEventRead(BaseModel):
     payload: dict = {}
 
     model_config = {"from_attributes": True}
+
+
+class AutocompleteValueRead(BaseModel):
+    """Значение списка автодополнения поля заказа."""
+
+    id: int
+    field_key: str
+    value: str
+    source: str
+    usage_count: int
+
+    model_config = {"from_attributes": True}
+
+
+class AutocompleteListRead(BaseModel):
+    """Все значения одного поля для админ-страницы."""
+
+    field_key: str
+    label: str
+    values: list[AutocompleteValueRead]
+
+
+class AutocompleteAdd(BaseModel):
+    """Ручное добавление значения в список поля."""
+
+    value: str
+
+
+class AutocompleteSyncRequest(BaseModel):
+    """Параметры сбора значений из Saby."""
+
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    limit_documents: int = 12
+
+
+class AutocompleteSyncRead(BaseModel):
+    """Итог синхронизации списков автодополнения."""
+
+    created: dict[str, int] = {}
+    total: dict[str, int] = {}
+    documents_processed: int = 0
+    saby_error: Optional[str] = None
+    message: str = ""

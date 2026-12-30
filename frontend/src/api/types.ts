@@ -432,3 +432,28 @@ export interface SabyDocumentDetail {
   party_inn: string
   raw: Record<string, unknown>
 }
+
+// Значение списка автодополнения поля заказа.
+export interface AutocompleteValue {
+  id: number
+  field_key: string
+  value: string
+  source: 'saby' | 'manual' | 'default' | string
+  usage_count: number
+}
+
+// Все значения одного поля для страницы администрирования.
+export interface AutocompleteList {
+  field_key: string
+  label: string
+  values: AutocompleteValue[]
+}
+
+// Итог сбора значений из локальных сделок и документов Saby.
+export interface AutocompleteSyncResult {
+  created: Record<string, number>
+  total: Record<string, number>
+  documents_processed: number
+  saby_error: string | null
+  message: string
+}

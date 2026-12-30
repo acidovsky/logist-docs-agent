@@ -19,6 +19,7 @@ import DealDetail from './pages/DealDetail'
 import SabyDocuments from './pages/SabyDocuments'
 import SabyDocumentPage from './pages/SabyDocumentPage'
 import SabyStructure from './pages/SabyStructure'
+import AdminAutocomplete from './pages/AdminAutocomplete'
 import AdminSabyConnection from './pages/AdminSabyConnection'
 import AdminValidation from './pages/AdminValidation'
 import Roles from './pages/Roles'
@@ -324,6 +325,20 @@ function Navigation() {
                       Ошибки по статусам
                     </NavLink>
                     <NavLink
+                      to="/admin/autocomplete"
+                      role="menuitem"
+                      onClick={() => setAdminOpen(false)}
+                      className={({ isActive }) =>
+                        `block rounded px-3 py-2 text-sm ${
+                          isActive
+                            ? 'bg-blue-50 font-medium text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`
+                      }
+                    >
+                      Автозаполнение полей
+                    </NavLink>
+                    <NavLink
                       to="/admin/saby-connection"
                       role="menuitem"
                       onClick={() => setAdminOpen(false)}
@@ -553,6 +568,7 @@ function App() {
                 <Route path="/admin/roles" element={<Roles />} />
                 <Route path="/admin/statuses" element={<Statuses />} />
                 <Route path="/admin/validation" element={<AdminValidation />} />
+                <Route path="/admin/autocomplete" element={<AdminAutocomplete />} />
                 <Route
                   path="/admin/saby-connection"
                   element={<AdminSabyConnection />}

@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import JSON, Column
+from sqlalchemy import JSON, Column, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from .field_schema import OTHER_TAB_KEY, tab_label as resolve_tab_label
@@ -281,3 +281,23 @@ class SabyCacheEntry(SQLModel, table=True):
     cache_key: str = Field(primary_key=True)
     payload: Any = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     fetched_at: datetime = Field(default_factory=utcnow)
+
+
+class AutocompleteValue(SQLModel, table=True):
+    """Значение списка автодополнения для поля заказа.
+
+    source: "saby" — собрано из документов Saby, "manual" — добавлено
+    администратором, "default" — стартовый список.
+    """
+
+    __table_args__ = (
+        UniqueConstraint("field_key", "value", name="uq_autocomplete_field_value"),
+    )
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    field_key: str = Field(index=True)
+    value: str
+    source: str = Field(default="manual")
+    usage_count: int = Field(default=0)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
